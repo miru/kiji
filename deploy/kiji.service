@@ -1,0 +1,40 @@
+[Unit]
+Description=kiji news reader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=kiji
+Group=kiji
+WorkingDirectory=/opt/kiji/app
+EnvironmentFile=/etc/kiji/kiji.env
+# 待ち受けるアドレスとポートは /etc/kiji/kiji.env の NEWS_HOST / NEWS_PORT(既定 127.0.0.1:8000)
+ExecStart=/opt/kiji/venv/bin/python -m newsreader serve
+Restart=on-failure
+RestartSec=5
+
+# データは /var/lib/kiji(systemd が作成し kiji ユーザーの所有にする)
+StateDirectory=kiji
+StateDirectoryMode=0750
+
+# 開いておけるファイル(接続を含む)の数。既定の 1024 だと、つなぎっぱなしの接続を大量に作られたときに
+# フィードの取得やデータベースまで失敗する
+LimitNOFILE=65536
+
+# 保護設定
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+# 1024 未満のポート(80 など)でも待ち受けられるように、この権限だけを持たせる
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

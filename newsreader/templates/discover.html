@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}フィードを選ぶ{% endblock %}
+{% block body %}
+<main class="narrow">
+  <h1>購読するフィードを選ぶ</h1>
+  <section class="card">
+    <p class="muted">このサイトには複数のフィードがあります。購読するものを選んでください。</p>
+    <p class="small muted ellipsis">{{ page_url }}</p>
+    <form method="post" action="{{ root }}/settings/subscriptions/add" class="stack js-busy" data-busy="追加しています…">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input type="hidden" name="folder" value="{{ folder }}">
+      <input type="hidden" name="title" value="{{ title }}">
+      <ul class="feed-choices">
+        {% for c in candidates %}
+        <li>
+          <label class="check wrap">
+            <input type="radio" name="url" value="{{ c.url|http_url }}" {% if loop.first %}checked{% endif %} required>
+            <span>
+              <strong>{{ c.title or c.url }}</strong>{% if c.kind %} <span class="pill">{{ c.kind }}</span>{% endif %}
+              <span class="muted small ellipsis">{{ c.url }}</span>
+            </span>
+          </label>
+        </li>
+        {% endfor %}
+      </ul>
+      {% if folder %}<p class="small muted">フォルダ: {{ folder }}</p>{% endif %}
+      <div class="row-btns">
+        <button class="btn primary" type="submit">購読する</button>
+        <a class="btn ghost" href="{{ root }}/settings#subs">やめる</a>
+      </div>
+    </form>
+  </section>
+</main>
+{% endblock %}

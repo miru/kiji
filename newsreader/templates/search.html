@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% from "_macros.html" import row with context %}
+{% block title %}{% if q %}「{{ q }}」の検索結果{% else %}記事の検索{% endif %}{% endblock %}
+{% block body %}
+{% set qs = 'q=' ~ (q|urlencode) ~ ('&scope=' ~ (scope|urlencode) if scope else '') %}
+<div class="layout">
+  {% include "_sidebar.html" %}
+  {# 検索結果ではスクロールで既読にしない(探している記事を勝手に既読にしない) #}
+  <main class="main" data-scroll-read="0">
+    <div class="page-head">
+      <div>
+        <h1>{% if terms %}「{{ q }}」の検索結果 {{ total }} 件{% else %}記事の検索{% endif %}</h1>
+        <p class="sub">購読しているフィードの記事を、見出し(原題・訳)と本文から探します。新しい順に並びます</p>
+      </div>
+    </div>
+
+    <form method="get" action="{{ root }}/search" class="search-form" role="search">
+      <input type="search" name="q" value="{{ q }}" maxlength="200" placeholder="言葉を入力(スペースで区切るとすべてを含む記事)"
+             aria-label="検索する言葉" enterkeyhint="search">
+      <select name="scope" aria-label="検索する範囲">
+        <option value="">すべてのフォルダ</option>
+        {% for f in folders %}
+        <option value="f:{{ f.folder }}" {{ 'selected' if folder is not none and folder == f.folder }}>{{ f.folder or 'フォルダなし' }}</option>
+        {% endfor %}
+      </select>
+      <button class="btn primary" type="submit">検索</button>
+    </form>
+
+    {% if terms_cut %}<p class="muted small">言葉が多いため、最初の {{ max_terms }} 語で検索しました。</p>{% endif %}
+    {% if building %}<p class="muted small">検索の索引を作成中です。古い記事の一部がまだ結果に出ないことがあります。</p>{% endif %}
+    {% if not fts %}<p class="muted small">このサーバーの SQLite は全文検索(FTS5)に対応していないため、見出しと本文の冒頭だけを検索しています。</p>{% endif %}
+
+    <section class="list-section">
+      {% if items %}
+      <div class="rows">
+        {% for a in items %}{{ row(a) }}{% endfor %}
+      </div>
+      {% elif terms %}
+      <p class="muted pad">見つかりませんでした。別の言葉や、短い言葉で試してください。広告と判定した記事と非表示にした記事は検索しません。</p>
+      {% else %}
+      <p class="muted pad">言葉を入力して検索してください。どのページでも <kbd>/</kbd> キーで検索窓に移れます。</p>
+      {% endif %}
+      <div class="pager">
+        {% if page > 1 %}<a class="btn ghost" href="{{ root }}/search?{{ qs }}&page={{ page - 1 }}">前へ</a>{% endif %}
+        {% if has_more %}<a class="btn ghost" href="{{ root }}/search?{{ qs }}&page={{ page + 1 }}">次へ</a>{% endif %}
+      </div>
+    </section>
+  </main>
+</div>
+{% endblock %}

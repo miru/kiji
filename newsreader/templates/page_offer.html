@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}ページを監視して購読{% endblock %}
+{% block body %}
+<main class="narrow">
+  <h1>フィードが見つかりませんでした</h1>
+  <section class="card">
+    <p class="small muted ellipsis">{{ page_url }}</p>
+    <p>このサイトはフィード(RSS / Atom)を配信していないようです。代わりに、このページを定期的に確認して、新しい記事のリンクを取り込むことができます。</p>
+    <ul class="small muted">
+      <li>ページの構造から記事の一覧を読み取る方法を自動で作ります。{% if ai_enabled %}うまくいかないときは AI に読み取り方を作ってもらいます。{% endif %}</li>
+      <li>サイトの作りが変わったときは、読み取り方を自動で作り直します{% if ai_enabled %}(必要なら AI を使います){% endif %}。</li>
+      <li>取り込めるのは見出しとリンクだけです。本文は記事を開いたときに取得します。</li>
+    </ul>
+    <form method="post" action="{{ root }}/settings/subscriptions/page" class="stack js-busy" data-busy="ページを読み取っています…">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input type="hidden" name="url" value="{{ page_url|http_url }}">
+      <input type="hidden" name="folder" value="{{ folder }}">
+      <input type="hidden" name="title" value="{{ title }}">
+      {% if folder %}<p class="small muted">フォルダ: {{ folder }}</p>{% endif %}
+      <div class="row-btns">
+        <button class="btn primary" type="submit">このページを監視して購読する</button>
+        <a class="btn ghost" href="{{ root }}/settings#subs">やめる</a>
+      </div>
+    </form>
+  </section>
+</main>
+{% endblock %}

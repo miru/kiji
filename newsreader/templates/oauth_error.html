@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}接続できません{% endblock %}
+{% block body %}
+<main class="narrow">
+  <h1>接続できません</h1>
+  <section class="card">
+    <p>{{ message }}</p>
+    <p class="muted small"><a href="{{ root }}/settings/mcp">AI アプリから使う(MCP)の設定へ</a></p>
+  </section>
+</main>
+{% endblock %}

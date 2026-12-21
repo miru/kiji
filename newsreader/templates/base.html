@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+{#- --- display-prefs --- 利用者の表示の設定(display.py)。サーバー側で付けるので読み込み時にちらつかない #}
+{%- set dp = display_prefs(user) %}
+<html lang="ja" data-theme="{{ dp.theme }}" data-font="{{ dp.font }}" data-lh="{{ dp.line_height }}" data-width="{{ dp.width }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="{{ dp.color_scheme }}">
+<meta name="kiji-root" content="{{ root }}">
+{% if user %}<meta name="csrf-token" content="{{ user.csrf }}">
+<meta name="kiji-user" content="{{ user.id }}">{% endif %}
+<title>{% block title %}kiji{% endblock %} · kiji</title>
+<link rel="icon" href="{{ root }}/favicon.ico" sizes="32x32">
+<link rel="icon" href="{{ root }}/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{ root }}/static/apple-touch-icon.png">
+<link rel="manifest" href="{{ root }}/static/manifest.webmanifest">
+<meta name="theme-color" content="#2e8b62">
+<link rel="stylesheet" href="{{ root }}/static/style.css?v=31">
+<script src="{{ root }}/static/offline.js?v=31" defer></script>
+<script src="{{ root }}/static/app.js?v=31" defer></script>
+</head>
+<body class="{% block body_class %}{% endblock %}">
+{% if user %}
+<header class="topbar">
+  <a class="brand" href="{{ root }}/" aria-label="ホーム">
+    <img src="{{ root }}/static/icon.svg" alt="" width="30" height="30">
+    <span>kiji</span>
+  </a>
+  <form class="topsearch" method="get" action="{{ root }}/search" role="search">
+    <input type="search" name="q" value="{{ q|default('') }}" maxlength="200" placeholder="記事を検索" aria-label="記事を検索" enterkeyhint="search">
+  </form>
+  <nav class="topnav">
+    <a href="{{ root }}/settings" class="{{ 'active' if path.startswith('/settings') }}">設定</a>
+    {% if user.is_admin %}<a href="{{ root }}/admin" class="{{ 'active' if path.startswith('/admin') }}">管理</a>{% endif %}
+    <form method="post" action="{{ root }}/logout" class="inline">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <button class="linkish" type="submit">ログアウト</button>
+    </form>
+  </nav>
+</header>
+{#- --- twofa --- 前回のログインからの、パスワード・確認コードの誤りのお知らせ(ログイン直後に一度だけ) #}
+{% if login_notice %}<div class="flash error login-notice" role="status">前回のログインから、パスワードまたは確認コードの誤りが {{ login_notice.count }} 回ありました(最後: {{ login_notice.last_at|jst }})。心当たりがない場合は、<a href="{{ root }}/password">パスワードを変更</a>してください。</div>{% endif %}
+{% endif %}
+{% block body %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{# --- later_add --- URL を指定して「あとで読む」に入れる(確認画面・貼り付け・ブックマークレットの案内) #}
+{% block title %}URL をあとで読むに追加{% endblock %}
+{% block body %}
+<div class="layout">
+  {% include "_sidebar.html" %}
+  <main class="main" data-scroll-read="0">
+    <div class="page-head">
+      <div>
+        <h1>URL をあとで読むに追加</h1>
+        <p class="sub">購読していないサイトの記事も、URL を指定して「あとで読む」に入れられます</p>
+      </div>
+      <a class="btn ghost small" href="{{ root }}/?view=later">あとで読むを開く</a>
+    </div>
+    {% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
+
+    {% if url %}
+    <section class="card later-add-confirm" aria-labelledby="la-confirm-h">
+      <h2 id="la-confirm-h">この記事を追加しますか?</h2>
+      {% if title %}<p class="la-title">{{ title }}</p>{% endif %}
+      <p class="la-url"><span class="pill">{{ url|domain }}</span> <span class="muted small la-url-text">{{ url }}</span></p>
+      {% if existing and existing.in_later %}
+      <p class="muted small">この記事はすでに「あとで読む」に入っています。<a href="{{ root }}/a/{{ existing.id }}">記事を開く</a></p>
+      {% elif existing %}
+      <p class="muted small">購読しているフィードの記事です。追加すると「あとで読む」に入ります。</p>
+      {% else %}
+      <p class="muted small">追加すると、このページを取得して本文を取り出します。この記事は、あなたと、この記事を配信するフィードを購読している利用者にだけ表示されます。</p>
+      {% endif %}
+      <form method="post" action="{{ root }}/later/add" class="row-btns">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input type="hidden" name="url" value="{{ url }}">
+        <button type="submit" class="btn primary">あとで読むに追加</button>
+        <a class="btn ghost" href="{{ root }}/?view=later">やめる</a>
+      </form>
+    </section>
+    {% elif invalid and not error %}
+    <div class="flash error" role="alert">追加できる URL が見つかりませんでした。http:// または https:// で始まる URL を指定してください。</div>
+    {% endif %}
+
+    <section class="card" aria-labelledby="la-paste-h">
+      <h2 id="la-paste-h">URL を貼り付けて追加</h2>
+      <form method="post" action="{{ root }}/later/add" class="add-feed">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input type="url" name="url" required maxlength="2048" placeholder="https://example.com/article" aria-label="記事の URL" inputmode="url" autocomplete="off">
+        <button type="submit" class="btn primary">追加</button>
+      </form>
+      <p class="muted small">追加できるのは 1 時間に {{ rate }} 件までです(購読しているフィードの記事は数えません)。</p>
+    </section>
+
+    <section class="card" aria-labelledby="la-tools-h">
+      <h2 id="la-tools-h">ほかのアプリから追加する</h2>
+      <h3 class="sub-head">パソコンのブラウザ(ブックマークレット)</h3>
+      <p class="muted small">次のリンクをブックマークバーにドラッグして登録します。読んでいるページでそのブックマークを開くと、新しいタブにこの確認画面が開きます。</p>
+      <p><a class="btn ghost small js-bookmarklet" href="#" data-root="{{ root }}" draggable="true">kiji であとで読む</a></p>
+      <h3 class="sub-head">Android</h3>
+      <p class="muted small">Chrome のメニューから kiji を「ホーム画面に追加」(アプリとしてインストール)すると、ほかのアプリの「共有」の送り先に kiji が出ます。</p>
+      <h3 class="sub-head">iPhone・iPad</h3>
+      <p class="muted small">「ショートカット」アプリで新しいショートカットを作り、「共有シートに表示」をオンにします。アクション「URL エンコード」で「ショートカットの入力」を変換し、アクション「テキスト」に次のアドレスと変換した結果を続けて入れ、最後に「URL を開く」を追加します。Safari などの「共有」からこのショートカットを選ぶと、確認画面が開きます。</p>
+      <p><code class="la-addr js-later-addr" data-root="{{ root }}">{{ root }}/later/add?url=</code></p>
+    </section>
+  </main>
+</div>
+<script src="{{ root }}/static/later_add.js?v=26" defer></script>
+{% endblock %}

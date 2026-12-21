@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}2 段階認証{% endblock %}
+{% block body_class %}auth{% endblock %}
+{% block body %}
+<main class="auth-card">
+  <div class="brand big">
+    <img src="{{ root }}/static/icon.svg" alt="" width="56" height="56">
+    <span>kiji</span>
+  </div>
+  <p class="muted">2 段階認証</p>
+  {% if error %}<div class="flash error">{{ error }}(あと {{ attempts_left }} 回)</div>{% endif %}
+  <form method="post" action="{{ root }}/login/2fa" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label>認証アプリのコード(6 桁)
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="32" required autofocus
+             spellcheck="false" autocapitalize="off">
+    </label>
+    <button class="btn primary wide" type="submit">確認</button>
+  </form>
+  <p class="muted small">認証アプリを使えないときは、保存しておいたリカバリーコード(xxxx-xxxx-xxxx)を同じ欄に入力できます。各コードは 1 回だけ使えます。</p>
+  <p class="small"><a href="{{ root }}/login">最初からやり直す</a></p>
+</main>
+{% endblock %}

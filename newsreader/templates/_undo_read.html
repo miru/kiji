@@ -1,0 +1,9 @@
+{# --- read-history --- 「すべて既読にする」の取り消し(flash の中に出す。undo_read は app.render が入れる) #}
+{% if undo_read is defined and undo_read %}
+<form method="post" action="{{ root }}/mark-all-read/undo" class="undo-form">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  <input type="hidden" name="batch" value="{{ undo_read.id }}">
+  <input type="hidden" name="next" value="{{ undo_read.next }}">
+  <button type="submit" class="btn small">元に戻す</button>
+</form>
+{% endif %}

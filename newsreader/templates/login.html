@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}ログイン{% endblock %}
+{% block body_class %}auth{% endblock %}
+{% block body %}
+<main class="auth-card">
+  <div class="brand big">
+    <img src="{{ root }}/static/icon.svg" alt="" width="56" height="56">
+    <span>kiji</span>
+  </div>
+  <p class="muted">あなた向けに選んだニュースを読む</p>
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+  <form method="post" action="{{ root }}/login" class="stack">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label>ユーザー名<input name="username" autocomplete="username" required autofocus></label>
+    <label>パスワード<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn primary wide" type="submit">ログイン</button>
+  </form>
+  {#- --- passkey --- ユーザー名・パスワードを入力せずにログインする(static/passkey.js が対応ブラウザでだけ表示する) #}
+  {% if passkey_login %}
+  <div class="passkey-login" id="passkey-login" data-next="{{ next }}" hidden>
+    <div class="or-sep"><span>または</span></div>
+    <button class="btn wide js-passkey-login" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 20 3M15.5 7.5l3 3M18 5l2.5 2.5"/></svg>
+      パスキーでログイン
+    </button>
+    <p class="passkey-status small" role="status" aria-live="polite"></p>
+  </div>
+  <noscript><p class="muted small">パスキーでのログインには JavaScript が必要です。</p></noscript>
+  <script src="{{ root }}/static/passkey.js?v=25" defer></script>
+  {% endif %}
+  {#- --- /passkey --- #}
+  <p class="muted small">アカウントは管理者が発行します。</p>
+</main>
+{% endblock %}

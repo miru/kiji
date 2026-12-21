@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}接続の許可{% endblock %}
+{% block body %}
+<main class="narrow">
+  <h1>AI アプリからの接続の許可</h1>
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+  <section class="card">
+    <p><strong>{{ client.client_host }}</strong> のアプリ{% if client.client_name %}(「{{ client.client_name }}」と名乗っています){% endif %}が、
+      あなたのアカウント(<strong>{{ user.username }}</strong>)で kiji に接続しようとしています。</p>
+    <p class="muted small">許可すると、接続の結果は <strong>{{ redirect_host }}</strong> に送られます。{% if loopback %}
+      これはこの端末の中のアプリ(Claude Code など)です。自分で接続を始めたときだけ許可してください。{% endif %}</p>
+    <h2 class="sub-head">許可する内容</h2>
+    <ul>
+      <li>購読しているフィードの記事(とあなたが URL で入れた記事)の検索・一覧・本文・おすすめ・未読ダイジェスト・「あとで読む」の一覧を読む</li>
+      {% if wants_write %}<li>(下で選んだときだけ)「あとで読む」に記事を入れる</li>{% endif %}
+    </ul>
+    <p class="muted small">AI が記事を読んでも既読にはなりません。接続はいつでも、設定の「AI アプリから使う(MCP)」で取り消せます。
+      自分で接続を始めた覚えがなければ「許可しない」を押してください。</p>
+    {% if full %}
+    <p class="flash error">接続できるアプリは {{ max_grants }} 個までです。設定の「AI アプリから使う(MCP)」で、使っていない接続を取り消してから、もう一度接続してください。</p>
+    {% endif %}
+    <form method="post" action="{{ root }}/oauth/authorize" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      {% for k, v in params.items() %}<input type="hidden" name="{{ k }}" value="{{ v }}">
+      {% endfor %}
+      {% if wants_write %}
+      <label class="check wrap"><input type="checkbox" name="write" value="1"{% if write_checked %} checked{% endif %}>
+        「あとで読む」への追加も許可する</label>
+      {% endif %}
+      <label>現在のパスワード <input type="password" name="password" autocomplete="current-password"></label>
+      {% if needs_code %}
+      <label>2 段階認証のコード(またはリカバリーコード) <input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" spellcheck="false" autocapitalize="off"></label>
+      {% endif %}
+      <div class="row-btns">
+        <button class="btn primary" type="submit" name="decision" value="allow"{% if full %} disabled{% endif %}>許可する</button>
+        <button class="btn" type="submit" name="decision" value="deny">許可しない</button>
+      </div>
+    </form>
+  </section>
+</main>
+{% endblock %}

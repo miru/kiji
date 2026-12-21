@@ -1,0 +1,165 @@
+{% extends "base.html" %}
+{% block title %}AI アプリから使う(MCP){% endblock %}
+{% block body %}
+<main class="narrow">
+  <h1>AI アプリから使う(MCP)</h1>
+  <p class="small"><a href="{{ root }}/settings">← 設定に戻る</a></p>
+  {% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+
+  <section class="card">
+    <h2>MCP とは</h2>
+    <p class="muted">Claude などの AI アプリから kiji の記事を検索・取得できるようにする仕組みです。
+      AI アプリに「今日のニュースで大事なものを kiji からまとめて」のように頼むと、AI がこのサーバーに問い合わせます。
+      AI が見られるのは、あなたが購読しているフィードの記事(とあなたが URL で入れた記事)だけです。AI が記事を読んでも既読にはなりません。</p>
+    <p class="muted small">使えるもの: 記事の検索、未読の一覧、おすすめ、記事の本文、フォルダの一覧、未読ダイジェスト、「あとで読む」の一覧
+      (許可したトークンでは「あとで読む」への追加も)。</p>
+    <p class="muted small">このサーバーに直接届く端末で動く AI アプリ(例: Tailscale に入っている Mac の Claude Code・Claude Desktop)は、下で発行するトークンで接続します。
+      claude.ai(ブラウザ)・スマートフォンのアプリ・「カスタムコネクタ」は Anthropic のサーバーから接続するので、
+      管理者が公開の入口(nginx・Tailscale Funnel など)を用意したときだけ、下の「claude.ai・スマートフォンのアプリから使う」の方法で接続できます。</p>
+  </section>
+
+  {% if not enabled %}
+  <section class="card">
+    <h2>状態 <span class="pill">使えません</span></h2>
+    <p class="muted">このサーバーでは MCP が無効になっています(管理者の設定 NEWS_MCP_ENABLED=false)。</p>
+  </section>
+  {% else %}
+
+  {% if new_token %}
+  <section class="card" id="new-token">
+    <h2>発行したトークン <span class="pill warn">この画面でだけ表示</span></h2>
+    <p>次のトークンを今すぐ控えてください。この画面を離れると二度と表示できません(サーバーにはトークンそのものを保存していません)。</p>
+    <p><code class="temp mcp-token">{{ new_token }}</code></p>
+    <p class="muted small">トークンはパスワードと同じように扱ってください。漏れたら下の一覧から失効させてください。</p>
+
+    <h3 class="sub-head">Claude Code(Mac のターミナル)</h3>
+    <pre class="mcp-snippet"><code>claude mcp add --transport http --scope user kiji {{ endpoint }} \
+  --header "Authorization: Bearer {{ new_token }}"</code></pre>
+    <p class="muted small">登録したら <code>claude mcp list</code> で「Connected」になることを確かめます。トークンは Claude Code の設定ファイル(~/.claude.json)に保存されます。</p>
+
+    <h3 class="sub-head">Claude Desktop(Mac)</h3>
+    <ol class="small mcp-steps">
+      <li>中継スクリプト <a href="{{ root }}/settings/mcp/{{ bridge_name }}" download>{{ bridge_name }}</a> をダウンロードし、例えば ~/.config/kiji/ に置きます(Python 3.9 以上の標準ライブラリだけで動きます)。</li>
+      <li>トークンをファイルに保存します:
+        <pre class="mcp-snippet"><code>mkdir -p ~/.config/kiji &amp;&amp; chmod 700 ~/.config/kiji
+printf '%s\n' '{{ new_token }}' &gt; ~/.config/kiji/mcp-token &amp;&amp; chmod 600 ~/.config/kiji/mcp-token</code></pre></li>
+      <li>Claude Desktop の Settings → Developer → Edit Config(設定 → 開発者)で開く claude_desktop_config.json の mcpServers に追加し、Claude Desktop を再起動します(/Users/あなた は自分のホームフォルダに置き換え):
+        <pre class="mcp-snippet"><code>{
+  "mcpServers": {
+    "kiji": {
+      "command": "/usr/bin/python3",
+      "args": ["/Users/あなた/.config/kiji/{{ bridge_name }}",
+               "--url", "{{ endpoint }}",
+               "--token-file", "/Users/あなた/.config/kiji/mcp-token"]
+    }
+  }
+}</code></pre></li>
+    </ol>
+  </section>
+  {% endif %}
+
+  <section class="card" id="oauth">
+    <h2>claude.ai・スマートフォンのアプリから使う {% if oauth_enabled %}<span class="pill">使えます</span>{% else %}<span class="pill">使えません</span>{% endif %}</h2>
+    {% if oauth_enabled %}
+    <ol class="mcp-steps">
+      <li>Tailscale につないだパソコンのブラウザで claude.ai を開き、「カスタマイズ → コネクタ」の「カスタムコネクタを追加」を選びます。</li>
+      <li>URL に <code class="temp">{{ oauth_resource }}</code> を入れて追加し、続けて「接続」(Connect)を押します。</li>
+      <li>kiji の「接続の許可」の画面が開くので、パスワードを入れて「許可する」を押します(この画面は Tailscale の中でだけ開けます)。</li>
+      <li>以後は claude.ai とスマートフォンの Claude アプリで、会話の「+」→ コネクタから kiji を使えます。</li>
+    </ol>
+    <p class="muted small">トークンを発行する必要はありません。接続を取り消すには、下の「接続中のアプリ」から取り消します。</p>
+    {% else %}
+    <p class="muted">このサーバーでは使えません。管理者が公開の入口(nginx・Tailscale Funnel など)と NEWS_MCP_PUBLIC_URL・NEWS_PUBLIC_PORT・NEWS_BASE_URL を設定すると使えるようになります(README の「claude.ai とスマートフォンのアプリから使う」)。</p>
+    {% endif %}
+  </section>
+
+  {% if grants %}
+  <section class="card">
+    <h2>接続中のアプリ <span class="pill">{{ grants|length }} / {{ max_grants }}</span></h2>
+    <div class="table-scroll"><table class="table">
+      <thead><tr><th>アプリ</th><th>権限</th><th>許可</th><th>最後に使用</th><th></th></tr></thead>
+      <tbody>
+      {% for g in grants %}
+      <tr>
+        <td><strong>{{ g.client_host }}</strong>{% if g.client_name %} <span class="muted small">{{ g.client_name }}</span>{% endif %}
+          <div class="muted small">戻り先 {{ g.redirect_host }}</div></td>
+        <td class="nowrap">{{ '読む・あとで読むに追加' if g.can_write else '読むだけ' }}</td>
+        <td class="nowrap">{{ g.created_at|jst }}</td>
+        <td class="nowrap">{{ g.last_used_at|jst if g.last_used_at else '—' }}</td>
+        <td class="right">
+          <form method="post" action="{{ root }}/settings/mcp/apps/{{ g.id }}/revoke" class="js-confirm" data-confirm="{{ g.client_host }} との接続を取り消しますか?">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <button class="btn small danger" type="submit">取り消す</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>接続先(トークンで接続する AI アプリ用)</h2>
+    <p><code class="temp">{{ endpoint }}</code></p>
+    {% if not base_url_set %}<p class="muted small">今開いているアドレスから作りました。AI アプリを動かす端末から、このアドレスで kiji を開けることを確かめてください
+      (Tailscale Serve の https://〜.ts.net のアドレスを勧めます。管理者が NEWS_BASE_URL を設定すると、それを表示します)。</p>{% endif %}
+  </section>
+
+  <section class="card">
+    <h2>発行したトークン <span class="pill">{{ tokens|length }} / {{ max_per_user }}</span></h2>
+    {% if tokens %}
+    <div class="table-scroll"><table class="table mcp-token-list">
+      <thead><tr><th>名前</th><th>権限</th><th>発行</th><th>有効期限</th><th>最後に使用</th><th></th></tr></thead>
+      <tbody>
+      {% for t in tokens %}
+      <tr>
+        <td><strong>{{ t.name }}</strong> <span class="muted small">…{{ t.hint }}</span>
+          {% if t.expired %} <span class="pill warn">期限切れ</span>{% endif %}</td>
+        <td class="nowrap">{{ '読む・あとで読むに追加' if t.can_write else '読むだけ' }}</td>
+        <td class="nowrap">{{ t.created_at|jst }}</td>
+        <td class="nowrap">{{ t.expires_at|jst if t.expires_at else '無期限' }}</td>
+        <td class="nowrap">{{ t.last_used_at|jst if t.last_used_at else '—' }}</td>
+        <td class="right">
+          <form method="post" action="{{ root }}/settings/mcp/{{ t.id }}/revoke" class="js-confirm" data-confirm="トークン「{{ t.name }}」を失効させますか?このトークンを使っている AI アプリは接続できなくなります。">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <button class="btn small danger" type="submit">失効</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <p class="muted">まだ発行していません。</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>トークンを発行する</h2>
+    {% if tokens|length >= max_per_user %}
+    <p class="muted">これ以上は発行できません。使っていないトークンを失効させてください。</p>
+    {% else %}
+    <p class="muted">AI アプリ(端末)ごとに発行すると、1 つだけ失効させられます。本人確認のため、現在のパスワード{% if needs_code %}と認証アプリのコード{% endif %}を入力してください。</p>
+    <form method="post" action="{{ root }}/settings/mcp/create" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>名前(どのアプリ・端末のトークンか分かるように)<input name="name" maxlength="{{ name_max }}" value="{{ form.name or '' }}" placeholder="例: Mac の Claude Code" autocomplete="off"></label>
+      <label>有効期限
+        {% set sel_expiry = form.expiry if form.expiry is defined else default_expiry %}
+        <select name="expiry">
+          {% for d in expiry_choices %}
+          <option value="{{ d }}" {{ 'selected' if d == sel_expiry }}>{{ (d|string + ' 日') if d else '無期限' }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="check wrap"><input type="checkbox" name="write" value="1" {{ 'checked' if form.write }}> 「あとで読む」への追加も許す(許さなければ読むだけ)</label>
+      <label>現在のパスワード<input name="password" type="password" autocomplete="current-password" required></label>
+      {% if needs_code %}<label>認証アプリのコード(またはリカバリーコード)<input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required spellcheck="false" autocapitalize="off"></label>{% endif %}
+      <div class="row-btns"><button class="btn primary" type="submit">トークンを発行</button></div>
+    </form>
+    {% endif %}
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

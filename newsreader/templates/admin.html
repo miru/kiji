@@ -1,0 +1,232 @@
+{% extends "base.html" %}
+{% block title %}管理{% endblock %}
+{% block body %}
+<main class="narrow wide-ish">
+  <h1>管理</h1>
+  {% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+  {% if temp %}
+  <div class="flash strong">
+    仮パスワード: <code class="temp">{{ temp }}</code><br>
+    <span class="small">この画面を離れると再表示できません。利用者に安全な方法で伝えてください。初回ログイン時にパスワードの変更を求めます。</span>
+  </div>
+  {% endif %}
+
+  <section class="card">
+    <h2>アカウント</h2>
+    <form method="post" action="{{ root }}/admin/users/create" class="add-feed">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input name="username" placeholder="ユーザー名(英数字)" required pattern="[A-Za-z0-9._\-]{1,40}" aria-label="ユーザー名">
+      <input name="display_name" placeholder="表示名" aria-label="表示名">
+      <label class="check"><input type="checkbox" name="is_admin" value="1"> 管理者</label>
+      {# --- twofa --- 発行も管理者本人のパスワード(2 段階認証ならコードも)で確かめる #}
+      <input name="password" type="password" autocomplete="current-password" required placeholder="あなたのパスワード" aria-label="あなたのパスワード(本人確認)">
+      {% if user.totp_enabled and user.totp_secret %}<input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required placeholder="認証アプリのコード" aria-label="あなたの認証アプリのコード(本人確認)" spellcheck="false" autocapitalize="off">{% endif %}
+      {# --- /twofa --- #}
+      <button class="btn primary" type="submit">発行</button>
+    </form>
+    <div class="table-scroll"><table class="table admin-users">
+      <thead><tr><th>ユーザー</th><th>権限</th><th>購読</th><th>状態</th><th></th></tr></thead>
+      <tbody>
+      {% for u in users %}
+      <tr>
+        <td><strong>{{ u.username }}</strong><div class="muted small">{{ u.display_name }}</div></td>
+        <td>{{ '管理者' if u.is_admin else '利用者' }}</td>
+        <td>{{ u.subs }}</td>
+        <td>{% if not u.is_active %}<span class="pill">無効</span>{% elif u.must_change_password %}<span class="pill warn">初回変更待ち</span>{% else %}<span class="pill ok">有効</span>{% endif %}{# --- twofa --- #}{% if u.totp_enabled and u.totp_secret %} <span class="pill ok" title="2 段階認証が有効">2FA</span>{% endif %}{# --- /twofa --- #}{# --- passkey --- #}{% if u.passkeys %} <span class="pill ok" title="登録したパスキーの数">パスキー {{ u.passkeys }}</span>{% endif %}{# --- /passkey --- #}</td>
+        <td class="right">
+          {# --- twofa --- 認証情報を変える操作は、管理者本人のパスワード(2 段階認証ならコードも)で確かめる #}
+          <details class="admin-reauth">
+            <summary class="btn small ghost">PW再発行</summary>
+            <form method="post" action="{{ root }}/admin/users/{{ u.id }}/reset" class="admin-reauth-form js-confirm" data-confirm="{{ u.username }} のパスワードを再発行しますか?">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}">
+              <input name="password" type="password" autocomplete="current-password" required placeholder="あなたのパスワード" aria-label="あなたのパスワード(本人確認)">
+              {% if user.totp_enabled and user.totp_secret %}<input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required placeholder="認証アプリのコード" aria-label="あなたの認証アプリのコード(本人確認)" spellcheck="false" autocapitalize="off">{% endif %}
+              <button class="btn small danger" type="submit">再発行する</button>
+            </form>
+          </details>
+          {% if u.totp_enabled and u.totp_secret and u.id != user.id %}
+          <details class="admin-reauth">
+            <summary class="btn small ghost">2 段階認証を解除</summary>
+            <form method="post" action="{{ root }}/admin/users/{{ u.id }}/2fa-reset" class="admin-reauth-form js-confirm" data-confirm="{{ u.username }} の 2 段階認証を解除しますか?(その利用者はログアウトされます)">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}">
+              <input name="password" type="password" autocomplete="current-password" required placeholder="あなたのパスワード" aria-label="あなたのパスワード(本人確認)">
+              {% if user.totp_enabled and user.totp_secret %}<input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required placeholder="認証アプリのコード" aria-label="あなたの認証アプリのコード(本人確認)" spellcheck="false" autocapitalize="off">{% endif %}
+              <button class="btn small danger" type="submit">解除する</button>
+            </form>
+          </details>
+          {% endif %}
+          {# --- passkey --- なくした・盗まれた端末のパスキーを使えなくする #}
+          {% if u.passkeys and u.id != user.id %}
+          <details class="admin-reauth">
+            <summary class="btn small ghost">パスキーを削除</summary>
+            <form method="post" action="{{ root }}/admin/users/{{ u.id }}/passkeys-reset" class="admin-reauth-form js-confirm" data-confirm="{{ u.username }} のパスキーをすべて削除しますか?(その利用者はログアウトされます)">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}">
+              <input name="password" type="password" autocomplete="current-password" required placeholder="あなたのパスワード" aria-label="あなたのパスワード(本人確認)">
+              {% if user.totp_enabled and user.totp_secret %}<input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required placeholder="認証アプリのコード" aria-label="あなたの認証アプリのコード(本人確認)" spellcheck="false" autocapitalize="off">{% endif %}
+              <button class="btn small danger" type="submit">削除する</button>
+            </form>
+          </details>
+          {% endif %}
+          {# --- /passkey --- #}
+          {% if u.id != user.id %}
+          <details class="admin-reauth">
+            <summary class="btn small ghost">{{ '無効化' if u.is_active else '有効化' }}</summary>
+            <form method="post" action="{{ root }}/admin/users/{{ u.id }}/toggle" class="admin-reauth-form">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}">
+              <input name="password" type="password" autocomplete="current-password" required placeholder="あなたのパスワード" aria-label="あなたのパスワード(本人確認)">
+              {% if user.totp_enabled and user.totp_secret %}<input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required placeholder="認証アプリのコード" aria-label="あなたの認証アプリのコード(本人確認)" spellcheck="false" autocapitalize="off">{% endif %}
+              <button class="btn small {{ 'danger' if u.is_active else 'primary' }}" type="submit">{{ '無効化する' if u.is_active else '有効化する' }}</button>
+            </form>
+          </details>
+          {% endif %}
+          {# --- /twofa --- #}
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+
+  <section class="card">
+    <div class="section-head">
+      <h2>更新処理</h2>
+      <form method="post" action="{{ root }}/admin/fetch" class="inline">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input type="hidden" name="force" value="1">
+        <button class="btn primary small" {% if running %}disabled{% endif %}>{{ '実行中…' if running else '今すぐ全フィードを更新' }}</button>
+      </form>
+    </div>
+    <p class="small server-version">動いている版: <strong>{{ server.build.label() }}</strong>
+      <span class="muted">— {% if server.build.installed_at %}{{ server.build.installed_at|jst('%m/%d %H:%M') }} に設置、{% endif %}{{ server.started_at|jst('%m/%d %H:%M') }} に起動、Python {{ server.python }}</span>
+      {% if server.stale %}<br><span class="pill warn">設置済みのファイルは {{ server.disk.label() }}</span>
+      <span class="err">新しいファイルで再起動されていません。sudo systemctl restart kiji で再起動してください。</span>{% endif %}
+    </p>
+    <p class="muted small">フィードは {{ settings.fetch_interval_min }} 分ごとに取得します。AI 判定: {{ '有効' if settings.ai_enabled else '無効(ローカル判定のみ)' }}</p>
+    {# --- openai_compat --- #}
+    <p class="muted small">AI のサービス: {% if settings.ai_provider == 'openai_compat' %}OpenAI 互換 API(モデル {{ settings.openai_compat_model or '未設定' }}{% if ai_host %}・接続先 {{ ai_host }}{% endif %}){% else %}Claude(モデル {{ settings.anthropic_model }}){% endif %} · Web 検索: {{ '使える' if web_search_ok else ('使えません(Claude のみ)' if settings.ai_provider == 'openai_compat' else '使えません') }}</p>
+    {# --- /openai_compat --- #}
+    <p class="small backup-status">最後のバックアップ:
+      {% if backup.dir_error %}<span class="pill warn">置き場所を読めません</span>
+      {% elif backup.dir_unsafe %}<span class="pill warn">置き場所が安全ではありません</span>
+      {% elif backup.latest %}{{ backup.latest_at|jst }}・{{ human_size(backup.latest.size) }}
+        {% if backup.stale and backup.enabled %}<span class="pill warn">{{ backup.latest_at|ago }}(毎日のバックアップが動いていない可能性があります)</span>{% endif %}
+      {% else %}<span class="{{ 'pill warn' if backup.enabled else 'muted' }}">まだありません</span>{% endif %}
+      <span class="muted">— {% if backup.enabled %}毎日 1 回、{{ backup.keep }} 世代まで残します{% else %}自動バックアップは無効(NEWS_BACKUP_KEEP=0){% endif %}。手動は sudo kiji-admin backup</span>
+      {% if backup.dir_error %}<br><span class="err">{{ backup.dir_error }}(kiji ユーザーが読み書きできるか確認してください)</span>{% endif %}
+      {% if backup.dir_unsafe %}<br><span class="err">置き場所をほかの利用者が書き換えられるため、バックアップを取りません({{ backup.dir_unsafe }})。kiji ユーザーだけが書き込めるディレクトリを NEWS_BACKUP_DIR に指定してください。</span>{% endif %}
+      {% if backup.error %}<br><span class="err">バックアップに失敗しました({{ backup.error_at|jst('%m/%d %H:%M') }}): {{ backup.error }}</span>{% endif %}
+    </p>
+    <table class="table compact">
+      <thead><tr><th>開始</th><th>終了</th><th>結果</th></tr></thead>
+      <tbody>
+      {% for j in jobs %}
+      <tr><td>{{ j.started_at|jst('%m/%d %H:%M') }}</td><td>{{ j.finished_at|jst('%H:%M:%S') if j.finished_at else '実行中' }}</td><td class="small">{{ j.summary }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card" id="feeds">
+    <h2>フィードの状態</h2>
+    <p class="small">
+      <span class="pill ok">正常 {{ counts.ok }}</span>
+      <span class="pill warn">エラー {{ counts.error }}</span>
+      <span class="pill bad">停止 {{ counts.dead }}</span>
+      <span class="pill">未取得 {{ counts.new }}</span>
+      <span class="pill">無効 {{ counts.disabled }}</span>
+    </p>
+    <div class="table-scroll"><table class="table compact admin-feeds">
+      <thead><tr><th></th><th>フィード</th><th>購読者</th><th>記事</th><th>最終成功</th><th></th></tr></thead>
+      <tbody>
+      {% for f in feeds %}
+      <tr>
+        <td><span class="status-dot {{ f.status }}"></span></td>
+        <td><div class="ellipsis">{{ f.title or f.url }}</div><div class="muted small ellipsis">{{ f.url }}</div>
+          {# --- pagefeed --- #}{% if f.kind == 'page' %}<span class="pill">ページ監視</span>{% endif %}{# --- /pagefeed --- #}
+          {% if f.last_error %}<div class="small err">{{ f.last_error }}(連続 {{ f.error_count }} 回)</div>{% endif %}</td>
+        <td>{{ f.subscribers }}</td>
+        <td>{{ f.articles }}</td>
+        <td class="small">{{ f.last_success_at|ago if f.last_success_at else '—' }}</td>
+        <td class="right">
+          <form method="post" action="{{ root }}/admin/feeds/{{ f.id }}/toggle" class="inline">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="btn small ghost">{{ '有効化' if f.status == 'disabled' else '無効化' }}</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </section>
+
+  {# AI の利用量(管理者だけ) #}
+  <section class="card" id="ai-usage">
+    <h2>AI の利用量</h2>
+    <p class="muted small">外部の AI・翻訳サービスを呼び出した回数と量です(日本時間の日付で区切ります)。概算費用は Claude についてだけ、公式の単価表から計算した目安で、実際の請求額とは一致しません(応答したモデルの単価で計算するため、サーバー側のフォールバックで別のモデルが応答したときは請求とずれることがあります。単価表に無いモデルはトークンの分を概算せず、Web 検索の分だけを「検索分のみ」として示します)。通信の失敗や途中で止まった応答など、応答を最後まで受け取れなかった呼び出しは記録されないため、実際の利用量より少なく出ることがあります。OpenAI・Gemini・DeepL・Google 翻訳はトークン数・文字数だけを表示します(費用は各社の料金で確認してください)。OpenAI 互換 API は、単価(NEWS_OPENAI_COMPAT_PRICE_IN / NEWS_OPENAI_COMPAT_PRICE_OUT)を設定したときだけ概算します。記録は {{ usage_retention }} 日間残します。</p>
+    <div class="table-scroll">
+    <table class="table compact usage-overview">
+      <thead><tr><th>期間</th><th class="num">呼び出し</th><th class="num">入力トークン(キャッシュ含む)</th><th class="num">出力トークン</th><th class="num">Web 検索</th><th class="num">文字数</th><th class="num">概算費用</th></tr></thead>
+      <tbody>
+      {% for p in ai_usage %}
+      <tr><td class="nowrap">{{ p.label }}</td><td class="num">{{ '{:,}'.format(p.total.calls) }}</td>
+        <td class="num">{{ '{:,}'.format(p.total.input + p.total.cache_read + p.total.cache_write) }}</td>
+        <td class="num">{{ '{:,}'.format(p.total.output) }}</td><td class="num">{{ '{:,}'.format(p.total.searches) }}</td>
+        <td class="num">{{ '{:,}'.format(p.total.chars) }}</td><td class="num">{{ p.total.cost_label }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% for p in ai_usage %}
+    <details class="usage-period" {% if loop.first %}open{% endif %}>
+      <summary>{{ p.label }}の内訳</summary>
+      {% if not p.features %}
+      <p class="muted small">この期間の呼び出しはありません。</p>
+      {% else %}
+      <div class="table-scroll">
+      <table class="table compact">
+        <thead><tr><th>機能</th><th class="num">回数</th><th class="num">入力</th><th class="num">キャッシュ読込 / 書込</th><th class="num">出力</th><th class="num">Web 検索</th><th class="num">文字数</th><th class="num">概算費用</th></tr></thead>
+        <tbody>
+        {% for f in p.features %}
+        <tr>
+          <td>{{ f.label }}<div class="muted small">{{ f.service_label }}{% if f.models %}({{ f.models|join(', ') }}){% endif %}{% if f.no_usage %} · 使用量不明 {{ f.no_usage }} 回{% endif %}</div></td>
+          <td class="num">{{ '{:,}'.format(f.calls) }}</td>
+          {% if f.service in ('deepl', 'google') %}
+          <td class="num">—</td><td class="num">—</td><td class="num">—</td>
+          {% else %}
+          <td class="num">{{ '{:,}'.format(f.input) }}</td>
+          <td class="num">{{ '{:,}'.format(f.cache_read) }} / {{ '{:,}'.format(f.cache_write) }}</td>
+          <td class="num">{{ '{:,}'.format(f.output) }}</td>
+          {% endif %}
+          <td class="num">{{ '{:,}'.format(f.searches) if f.searches else '—' }}</td>
+          <td class="num">{{ '{:,}'.format(f.chars) if f.chars else '—' }}</td>
+          <td class="num">{{ f.cost_label }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      <h3 class="sub-head">利用者別</h3>
+      <div class="table-scroll">
+      <table class="table compact">
+        <thead><tr><th>利用者</th><th class="num">回数</th><th class="num">トークン(入力+出力)</th><th class="num">Web 検索</th><th class="num">文字数</th><th class="num">概算費用</th></tr></thead>
+        <tbody>
+        {% for u in p.users %}
+        <tr>
+          <td>{{ u.name }}</td>
+          <td class="num">{{ '{:,}'.format(u.calls) }}</td>
+          <td class="num">{{ '{:,}'.format(u.input + u.cache_read + u.cache_write + u.output) }}</td>
+          <td class="num">{{ '{:,}'.format(u.searches) if u.searches else '—' }}</td>
+          <td class="num">{{ '{:,}'.format(u.chars) if u.chars else '—' }}</td>
+          <td class="num">{{ u.cost_label }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      <p class="muted small">「(共通の処理)」は見出しの翻訳・脆弱性の要約など、特定の利用者に結び付かない処理です。</p>
+      {% endif %}
+    </details>
+    {% endfor %}
+  </section>
+</main>
+{% endblock %}

@@ -1,0 +1,58 @@
+{# --- share --- 設定画面の「共有」(settings.html から読み込む) #}
+{% set share_dests = share_destinations(user) %}
+<section id="share" class="card">
+  <h2>共有</h2>
+  <p class="muted">記事画面の「共有」から、X・Bluesky・Mastodon の投稿画面を開いたり、リンクをコピーしたりできます。Discord・Slack には、ここで登録した Webhook に送れます。</p>
+
+  <h3 class="sub-head">Mastodon</h3>
+  <form method="post" action="{{ root }}/settings/share/mastodon" class="add-feed share-mastodon">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <input name="instance" value="{{ user.share_mastodon }}" maxlength="253" placeholder="例: mastodon.social" aria-label="Mastodon のサーバー名" autocapitalize="off" spellcheck="false">
+    <button class="btn primary" type="submit">保存</button>
+  </form>
+  <p class="muted small">使っているサーバーの名前を入れると、共有メニューに Mastodon が出ます(Misskey など、同じ形の共有画面を持つサーバーでも使えます)。空にして保存すると消えます。</p>
+
+  <h3 class="sub-head">Discord・Slack(Incoming Webhook)</h3>
+  {% if share_hourly_limit <= 0 %}
+  <p class="flash error">サーバーの設定で Discord・Slack への共有が無効になっています。</p>
+  {% endif %}
+  {% if share_dests %}
+  <ul class="sub-list share-dests">
+    {% for d in share_dests %}
+    <li>
+      <div class="sub-info">
+        <span class="status-dot {{ 'ok' if d.last_status == 'ok' else ('error' if d.last_status == 'error' else 'new') }}"
+              title="{{ {'ok': '前回は送信できました', 'error': '前回は送信に失敗しました'}.get(d.last_status, '未使用') }}"></span>
+        <div>
+          <div class="sub-title">{{ d.name }} <span class="pill">{{ d.kind_label }}</span></div>
+          <div class="muted small ellipsis">{{ d.masked }}</div>
+          {% if d.last_used_at %}<div class="muted small">前回の送信 {{ d.last_used_at|ago }}{% if d.last_status == 'error' %}(失敗){% endif %}</div>{% endif %}
+        </div>
+      </div>
+      <form method="post" action="{{ root }}/settings/share/{{ d.id }}/delete" class="js-confirm" data-confirm="共有先「{{ d.name }}」を削除しますか?">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <button class="btn small danger" type="submit">削除</button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <form method="post" action="{{ root }}/settings/share/add" class="add-feed share-add">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <input name="name" maxlength="40" placeholder="名前(例: チームの #news)" required aria-label="共有先の名前">
+    <select name="kind" aria-label="種類">
+      <option value="discord">Discord</option>
+      <option value="slack">Slack</option>
+    </select>
+    <input name="url" type="url" maxlength="300" placeholder="Webhook の URL(https://…)" required aria-label="Webhook の URL"
+           autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="share-note">
+    <button class="btn primary" type="submit">追加</button>
+  </form>
+  <p class="muted small" id="share-note">
+    Discord はチャンネルの設定 →「連携サービス」→「ウェブフック」で作った URL(https://discord.com/api/webhooks/…)、
+    Slack は Incoming Webhooks で作った URL(https://hooks.slack.com/services/…)を入れてください。
+    Webhook の URL を知っている人は誰でもそのチャンネルに投稿できるため、登録後は末尾だけを表示します。
+    送るのは見出し・記事の URL・ひとことだけで、@everyone などのメンションは通知されません。
+    送信は 1 時間に {{ share_hourly_limit }} 回までです。
+  </p>
+</section>

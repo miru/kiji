@@ -1,0 +1,164 @@
+{% extends "base.html" %}
+{% block title %}未読ダイジェスト{% endblock %}
+{% block body %}
+{# --- digest --- 未読ダイジェスト(digest.py / digest_web.py)。ダイジェストを読んだだけでは既読にしない #}
+{% macro source_list(articles) %}
+<ul class="vsources dsources">
+  {% for a in articles %}
+  <li class="{{ 'read' if a.read }}">
+    <a href="{{ root }}/a/{{ a.id }}" title="{{ a.shown_title }}"><span class="feedname">{{ a.feed_title }}</span><span class="vsrc-title">{{ a.shown_title }}</span></a>
+    {% set u = a.url|http_url %}
+    {% if u %}<a class="dorig" href="{{ u }}" target="_blank" rel="noopener noreferrer" title="元記事を開く({{ u|domain }})">元記事<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg></a>{% endif %}
+    <time datetime="{{ a.published_at }}" title="{{ a.published_at|jst }}">{{ a.published_at|jst('%m/%d %H:%M') }}</time>
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+<div class="layout">
+  {% include "_sidebar.html" %}
+  <main class="main" data-scroll-read="0">
+    {% if msg %}<div class="flash">{{ msg }}{% include "_undo_read.html" %}</div>{% endif %}
+
+    <div class="page-head">
+      <div>
+        <h1>未読ダイジェスト{% if d and d.folder is not none %} <span class="muted h1-sub">{{ d.folder or 'フォルダなし' }}</span>{% endif %}</h1>
+        {% if d and d.status == 'ok' %}
+        <p class="sub">
+          {{ d.created_at|ago }}に作成 · 過去 {{ periods.get(d.hours, d.hours ~ ' 時間') }}の未読 {{ d.total_unread }} 件{% if d.article_count < d.total_unread %}のうち、おすすめ度の高い {{ d.article_count }} 件{% endif %}をトピック {{ data.topics }} 件にまとめました
+          · {% if data.ai_used %}AI でまとめています{% elif d.use_ai %}AI でまとめられなかったため、見出しで並べています{% else %}AI なし(見出しで並べています){% endif %}
+        </p>
+        {% else %}
+        <p class="sub">溜まった未読記事を、フォルダごと・話題ごとにまとめて読めます</p>
+        {% endif %}
+      </div>
+    </div>
+
+    {% set open_form = not d or d.status != 'ok' %}
+    <details class="digest-form-box" {{ 'open' if open_form }}>
+      <summary>{{ '新しいダイジェストを作る' if d else 'ダイジェストを作る' }}</summary>
+      <form method="post" action="{{ root }}/digest/create" class="digest-form">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <label>フォルダ
+          <select name="scope">
+            <option value="all">すべてのフォルダ</option>
+            {% for name in folder_names %}<option value="f:{{ name }}" {{ 'selected' if form_folder == name }}>{{ name or 'フォルダなし' }}</option>{% endfor %}
+          </select>
+        </label>
+        <label>期間
+          <select name="hours">
+            {% for h, label in periods.items() %}<option value="{{ h }}" {{ 'selected' if h == form_hours }}>過去 {{ label }}</option>{% endfor %}
+          </select>
+        </label>
+        {% if ai_available %}
+        <label class="check"><input type="checkbox" name="ai" value="1" {{ 'checked' if ai_remaining > 0 }} {{ 'disabled' if ai_remaining <= 0 }}> AI でまとめる <span class="muted small">(24 時間で {{ ai_used }}/{{ ai_limit }} 回)</span></label>
+        {% endif %}
+        <button type="submit" class="btn primary small" {{ 'disabled' if running }}>作る</button>
+      </form>
+      <p class="muted small">
+        {% if ai_available %}AI でまとめると、フォルダごとに話題をまとめた記事を AI が書きます(フォルダの数だけ AI を呼びます。数十秒から数分かかります)。{% else %}AI 機能(Claude API または OpenAI 互換 API)が無効なため、同じニュースをまとめて見出しで並べます。{% endif %}
+        1 回にまとめるのは、おすすめ度の高い順に最大 {{ max_articles }} 件です(フォルダの偏りが出ないよう、フォルダから順番に選びます)。
+        ダイジェストを読んだだけでは既読になりません。
+      </p>
+    </details>
+
+    {% if running %}
+    <div class="web-searching digest-running" role="status" aria-live="polite" data-digest-running="{{ d.id }}">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>ダイジェストを作成中です…<span class="muted small js-digest-progress">{% if d.progress_total %}({{ d.progress_done }}/{{ d.progress_total }} フォルダ){% endif %}</span><br>
+        <span class="muted small">終わったら自動で表示します。ほかのページを読んでいてもかまいません。</span></span>
+    </div>
+    {% elif d and d.status == 'error' %}
+    <div class="flash error">ダイジェストを作れませんでした({{ d.error or '不明なエラー' }})。もう一度お試しください。</div>
+    {% elif d and d.status == 'ok' %}
+      {% if d.error %}<div class="flash error">{{ d.error }}</div>{% endif %}
+      {% if newer %}<p class="muted small digest-newer">作成した後に、未読が {{ newer }} 件届いています。</p>{% endif %}
+
+      {% if data.sections %}
+      {% if data.highlights %}
+      <section class="digest-highlights" aria-labelledby="dh-h">
+        <h2 id="dh-h">重要なトピック</h2>
+        <ol>
+          {% for t in data.highlights %}<li class="{{ 'read' if t.read }}"><a href="#{{ t.anchor }}">{{ t.headline }}</a></li>{% endfor %}
+        </ol>
+      </section>
+      {% endif %}
+
+      {% if data.sections|length > 1 %}
+      <nav class="digest-toc" aria-label="フォルダ">
+        {% for s in data.sections %}<a href="#{{ s.anchor }}">{{ s.folder or 'フォルダなし' }}{% if s.unread %} <span class="count">{{ s.unread }}</span>{% endif %}</a>{% endfor %}
+      </nav>
+      {% endif %}
+
+      {% for s in data.sections %}
+      <section class="digest-section" id="{{ s.anchor }}" aria-labelledby="{{ s.anchor }}-h">
+        <div class="section-head">
+          <h2 id="{{ s.anchor }}-h">{{ s.folder or 'フォルダなし' }} <span class="muted small">{{ s.ids|length }} 件{% if s.unread %} · 未読 {{ s.unread }} 件{% endif %}</span></h2>
+          {% if s.unread %}<button type="button" class="btn ghost small js-mark-ids" data-ids="{{ s.ids|join(',') }}">このフォルダを既読にする</button>{% endif %}
+        </div>
+        {% if s.overview %}<p class="digest-overview"><span class="badge">AI</span>{{ s.overview }}</p>{% endif %}
+        {% if s.error %}<p class="muted small">{{ s.error }}</p>{% endif %}
+        <div class="digest-topics">
+          {% for t in s.topics %}
+          <article class="digest-topic{{ ' is-read' if t.read }}{{ ' important' if t.importance == 'high' and s.ai }}" id="{{ t.anchor }}" data-ids="{{ t.ids|join(',') }}">
+            <div class="digest-topic-head">
+              {% if s.ai and t.label %}<span class="vb dimp">{{ t.label }}</span>{% endif %}
+              {% if t.articles|length > 1 %}<span class="muted small">{{ t.articles|length }} 件の記事から</span>{% endif %}
+            </div>
+            <h3>{% if s.ai %}{{ t.headline }}{% else %}<a href="{{ root }}/a/{{ t.ids[0] }}">{{ t.headline }}</a>{% endif %}</h3>
+            {% if s.ai %}
+            <div class="digest-body">{% for p in t.paragraphs %}<p>{{ p }}</p>{% endfor %}</div>
+            {% elif t.paragraphs %}
+            <div class="digest-body local">{% if t.from_points %}<span class="badge">要点</span>{% endif %}{% for p in t.paragraphs %}<p>{{ p }}</p>{% endfor %}</div>
+            {% endif %}
+            <div class="digest-sources">
+              <span class="muted small">元の記事</span>
+              {{ source_list(t.articles) }}
+            </div>
+            {% if not t.read %}<button type="button" class="btn ghost small js-mark-ids" data-ids="{{ t.ids|join(',') }}">このトピックを既読にする</button>{% endif %}
+          </article>
+          {% endfor %}
+        </div>
+        {% if s.others_list %}
+        <details class="digest-others">
+          <summary>そのほかの記事 {{ s.others_list|length }} 件{% if s.ai %}(トピックに入れなかった記事){% endif %}</summary>
+          {{ source_list(s.others_list) }}
+        </details>
+        {% endif %}
+      </section>
+      {% endfor %}
+
+      <div class="digest-foot">
+        {% if data.unread_ids %}
+        <form method="post" action="{{ root }}/digest/{{ d.id }}/mark-read" class="js-confirm"
+              data-confirm="このダイジェストにまとめた記事のうち、未読の {{ data.unread_ids|length }} 件を既読にしますか?(あとから「元に戻す」で取り消せます)">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}">
+          <button type="submit" class="btn small">まとめた記事をすべて既読にする({{ data.unread_ids|length }} 件)</button>
+        </form>
+        {% else %}
+        <p class="muted small">まとめた記事はすべて既読です。</p>
+        {% endif %}
+        {% if data.ai_used %}<p class="muted small">AI が記事の見出しと冒頭の文章から書いたまとめです。誤りを含むことがあります。正確な内容は元の記事で確かめてください。</p>{% endif %}
+      </div>
+      {% else %}
+      <p class="muted pad">まとめた記事は、すでに表示できなくなっています(購読をやめたか、保持期間を過ぎました)。</p>
+      {% endif %}
+    {% endif %}
+
+    {% if vuln_count %}
+    <p class="muted small digest-vuln">脆弱性ニュースはここに含めず、<a href="{{ root }}/vuln">脆弱性まとめ</a>にまとめています(未読 {{ vuln_count }} 件)。</p>
+    {% endif %}
+
+    {% if history_list|length > 1 %}
+    <details class="digest-history">
+      <summary>これまでのダイジェスト</summary>
+      <ul>
+        {% for h in history_list %}
+        <li class="{{ 'on' if d and h.id == d.id }}"><a href="{{ root }}/digest?id={{ h.id }}">{{ h.created_at|jst('%m/%d %H:%M') }}</a>
+          <span class="muted small">{{ (h.folder or 'フォルダなし') if h.folder is not none else 'すべてのフォルダ' }} · 過去 {{ periods.get(h.hours, h.hours ~ ' 時間') }}{% if h.status == 'ok' %} · {{ h.article_count }} 件{% if h.use_ai %} · AI{% endif %}{% elif h.status == 'running' %} · 作成中{% else %} · 失敗{% endif %}</span></li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endif %}
+  </main>
+</div>
+{% endblock %}

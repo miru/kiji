@@ -1,0 +1,9 @@
+{# 一覧の続き(下までスクロールしたときに static/app.js が読み込んで、一覧の下に足す)。
+   記事の行と、さらに続きを読み込む URL だけを入れる(画面の枠・おすすめ・件数は、読み込んだ側の画面にある) #}
+{% from "_macros.html" import row with context %}
+<div class="more-chunk">
+  <div class="rows">
+    {% for a in items %}{{ row(a) }}{% endfor %}
+  </div>
+  <div class="pager"{% if more_url %} data-more="{{ root }}{{ more_url }}"{% endif %}></div>
+</div>

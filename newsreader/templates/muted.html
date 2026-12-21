@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "_macros.html" import row with context %}
+{% block title %}ミュートで隠した記事{% endblock %}
+{% block body %}
+<div class="layout">
+  {% include "_sidebar.html" %}
+  {# ここで見た記事をスクロールで既読にしない #}
+  <main class="main" data-scroll-read="0">
+    <div class="page-head">
+      <div>
+        <h1>ミュートで隠した記事 {{ total }} 件</h1>
+        <p class="sub">表示しない語を含むため、一覧・おすすめ・未読数から外した記事です。新しい順に並びます</p>
+      </div>
+      <a class="btn ghost small" href="{{ root }}/settings#mute">表示しない語を編集</a>
+    </div>
+    <section class="list-section">
+      {% if items %}
+      <div class="rows">
+        {% for a in items %}{{ row(a) }}{% endfor %}
+      </div>
+      {% elif word_count %}
+      <p class="muted pad">表示しない語を含む記事はありません。</p>
+      {% else %}
+      <p class="muted pad">表示しない語は登録されていません。<a href="{{ root }}/settings#mute">設定</a>で登録できます。</p>
+      {% endif %}
+      <div class="pager">
+        {% if page > 1 %}<a class="btn ghost" href="{{ root }}/muted?page={{ page - 1 }}">前へ</a>{% endif %}
+        {% if has_more %}<a class="btn ghost" href="{{ root }}/muted?page={{ page + 1 }}">次へ</a>{% endif %}
+      </div>
+    </section>
+  </main>
+</div>
+{% endblock %}

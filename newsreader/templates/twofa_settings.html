@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}2 段階認証{% endblock %}
+{% block body %}
+<main class="narrow">
+  <h1>2 段階認証</h1>
+  <p class="small"><a href="{{ root }}/settings">← 設定に戻る</a></p>
+  {% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+
+  {% if codes %}
+  <section class="card twofa-codes" id="recovery-codes">
+    <h2>リカバリーコード</h2>
+    <p class="muted">認証アプリを使えなくなったときに、コードの代わりに入力します。<strong>この画面を離れると二度と表示できません。</strong>
+      印刷するか、パスワード管理アプリなど安全な場所に保存してください。各コードは 1 回だけ使えます。</p>
+    <ol class="twofa-code-list">
+      {% for c in codes %}<li><code>{{ c }}</code></li>{% endfor %}
+    </ol>
+    <textarea class="twofa-copy" rows="{{ codes|length }}" readonly aria-label="リカバリーコード(コピー用)">{{ codes|join('\n') }}</textarea>
+  </section>
+  {% endif %}
+
+  {% if enabled %}
+  <section class="card">
+    <h2>状態 <span class="pill ok">有効</span></h2>
+    <p class="muted">ログインのとき、パスワードのあとに認証アプリのコードを入力します。{% if enabled_at %}({{ enabled_at|jst }} に設定){% endif %}</p>
+    <p class="small">未使用のリカバリーコード: <strong>{{ remaining }}</strong> 個{% if remaining <= 3 %} <span class="pill warn">残りわずか</span>{% endif %}</p>
+  </section>
+
+  <section class="card">
+    <h2>リカバリーコードを作り直す</h2>
+    <p class="muted">新しい 10 個のコードを作ります。以前のコードはすべて使えなくなります。</p>
+    <form method="post" action="{{ root }}/settings/2fa/recovery" class="add-feed">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="32" required placeholder="認証アプリのコード" aria-label="認証アプリのコード" spellcheck="false" autocapitalize="off">
+      <button class="btn primary" type="submit">作り直す</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>2 段階認証を解除する</h2>
+    <p class="muted">解除すると、パスワードだけでログインできるようになります。</p>
+    <form method="post" action="{{ root }}/settings/2fa/disable" class="stack js-confirm" data-confirm="2 段階認証を解除しますか?">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>現在のパスワード<input name="password" type="password" autocomplete="current-password" required></label>
+      <label>認証アプリのコード(またはリカバリーコード)<input name="code" autocomplete="one-time-code" maxlength="32" required spellcheck="false" autocapitalize="off"></label>
+      <div class="row-btns"><button class="btn danger" type="submit">解除する</button></div>
+    </form>
+  </section>
+
+  {% elif pending %}
+  <section class="card">
+    <h2>認証アプリに登録する</h2>
+    <ol class="twofa-steps">
+      <li>Google Authenticator、Microsoft Authenticator、1Password などの認証アプリで、この QR コードを読み取ります。</li>
+      <li>読み取れないときは、次のキーを手で入力します(種類は「時間ベース」)。
+        <div><code class="temp twofa-key">{{ pending.key }}</code></div></li>
+      <li>アプリに表示された 6 桁のコードを入力して「有効にする」を押します。</li>
+    </ol>
+    <div class="twofa-qr">{{ pending.qr }}</div>
+    <p class="small"><a href="{{ pending.uri }}">この端末の認証アプリで開く</a><span class="muted">(スマートフォンでこの画面を開いているとき)</span></p>
+    <form method="post" action="{{ root }}/settings/2fa/enable" class="add-feed">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9 ]{6,7}" required placeholder="6 桁のコード" aria-label="6 桁のコード" autofocus>
+      <button class="btn primary" type="submit">有効にする</button>
+    </form>
+    <form method="post" action="{{ root }}/settings/2fa/cancel" class="inline">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <button class="btn small ghost" type="submit">取り消す</button>
+    </form>
+    <p class="muted small">この画面の QR コードとキーは、設定を始めてから 30 分間有効です。</p>
+  </section>
+
+  {% else %}
+  <section class="card">
+    <h2>状態 <span class="pill">無効</span></h2>
+    <p class="muted">2 段階認証を有効にすると、ログインのときにパスワードに加えて、スマートフォンの認証アプリに表示される 6 桁のコードが必要になります。
+      パスワードが漏れても、ほかの人がログインできなくなります。</p>
+    <p class="muted small">有効にすると、この端末以外のログイン状態は解除されます。スマートフォンをなくしたときのためのリカバリーコードも発行します。</p>
+    {% if pending_elsewhere %}<p class="small"><span class="pill warn">設定中</span> 別の端末(ログイン)で設定を始めています。QR コードとキーは、設定を始めた画面でだけ表示します。ここで始め直すこともできます。</p>{% endif %}
+    <form method="post" action="{{ root }}/settings/2fa/setup" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>現在のパスワード<input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="row-btns"><button class="btn primary" type="submit">設定を始める</button></div>
+    </form>
+  </section>
+  {% endif %}
+</main>
+{% endblock %}

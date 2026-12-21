@@ -1,0 +1,54 @@
+#!/bin/sh
+# kiji の管理コマンドを kiji ユーザー・本番設定で実行する
+#   例: sudo kiji-admin feed-report
+#       sudo kiji-admin create-user taro --display-name 太郎
+#       sudo kiji-admin backup / backups / restore <ファイル>
+#       sudo kiji-admin version      # 設置済みのファイルと動いているサーバの版
+#       sudo kiji-admin reset-2fa taro   # 2 段階認証を解除する
+#       sudo kiji-admin unlock-login taro  # ログイン失敗によるロックを解除する
+set -eu
+ENV_FILE=/etc/kiji/kiji.env
+if [ "$(id -u)" -ne 0 ]; then
+  echo "sudo kiji-admin ... として実行してください。" >&2
+  exit 1
+fi
+set -a
+. "$ENV_FILE"
+set +a
+# restore などに相対パスで渡されたファイルを、呼び出したディレクトリから探せるようにする
+CALLER_CWD="$PWD"
+cd /opt/kiji/app
+# kiji ユーザーのプロセスに root の端末を制御端末として持たせない(setsid で新しいセッションにする)。
+# 同じ端末のままだと、kiji ユーザーを乗っ取った攻撃者がそのプロセスに入り込み、ioctl(TIOCSTI) で root の端末に
+# 入力を差し込める(su・runuser で知られた問題)。制御端末でなければ TIOCSTI は拒否される。
+# 入出力はそのまま端末やパイプにつながるので、確認の質問への答えやパイプからの入力はこれまでどおり使える。
+# 新しいセッションには端末の Ctrl-C が届かないので、ここで受けた INT・TERM・HUP を TERM として伝える
+# (runuser が kiji ユーザーのプロセスに伝え、止まらなければ強制終了する)。
+child=""
+stop_child() {
+  if [ -z "$child" ]; then exit 130; fi  # まだ動かしていなければ、ここで終える
+  kill -TERM "$child" 2>/dev/null || :
+}
+trap stop_child INT TERM HUP
+exec 3<&0  # 非対話の sh は、裏で動かすコマンドの標準入力を /dev/null にするので、元の標準入力を渡す
+setsid runuser -u kiji -- env \
+  NEWS_DATA_DIR="${NEWS_DATA_DIR:-/var/lib/kiji}" \
+  ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
+  NEWS_AI_MODEL="${NEWS_AI_MODEL:-claude-opus-5-5}" \
+  NEWS_AI_DAILY_LIMIT="${NEWS_AI_DAILY_LIMIT:-1500}" \
+  NEWS_FETCH_INTERVAL_MIN="${NEWS_FETCH_INTERVAL_MIN:-30}" \
+  NEWS_RETENTION_DAYS="${NEWS_RETENTION_DAYS:-60}" \
+  NEWS_PICK_WINDOW_HOURS="${NEWS_PICK_WINDOW_HOURS:-72}" \
+  KIJI_CALLER_CWD="$CALLER_CWD" \
+  HOME=/var/lib/kiji \
+  /opt/kiji/venv/bin/python -m newsreader "$@" <&3 3<&- &
+child=$!
+exec 3<&-
+status=0
+wait "$child" || status=$?
+# シグナルで wait が途中で戻ったときは、終わるまで待って本当の終了コードを返す
+while kill -0 "$child" 2>/dev/null; do
+  status=0
+  wait "$child" || status=$?
+done
+exit "$status"

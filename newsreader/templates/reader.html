@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% from "_macros.html" import actions %}
+{% block title %}{{ a.title }}{% endblock %}
+{% block body %}
+<div class="layout">
+  {% set folder = none %}{% set feed = none %}{% set view = '' %}
+  {% include "_sidebar.html" %}
+  <main class="main reader-main">
+    <article class="reader" data-id="{{ a.id }}"
+             data-foreign="{{ '1' if foreign else '0' }}"
+             data-auto-translate="{{ '1' if foreign and translate_available and user.translate_body_auto else '0' }}"
+             {% set summary_on = settings.ai_enabled and settings.summary_daily_limit > 0 %}
+             data-auto-summary="{{ '1' if summary_on and user.summary_auto else '0' }}"
+             data-has-full="{{ '1' if body.full_status == 'ok' else '0' }}"
+             data-full-failed="{{ '1' if body.full_status == 'failed' else '0' }}"
+             data-summary-len="{{ (body.summary_html or '')|length }}">
+      <nav class="reader-top" aria-label="記事の操作">
+        <a class="btn small js-back" href="{{ root }}/">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>一覧に戻る
+        </a>
+        {% if later %}<a class="later-tag" href="{{ root }}/?view=later">あとで読む {{ later.pos }} / {{ later.total }}</a>{% endif %}
+        <a class="btn small reader-top-open" href="{{ a.url|http_url }}" target="_blank" rel="noopener noreferrer" title="{{ a.url|domain }} を新しいタブで開く">
+          元記事を開く<span class="top-domain">({{ a.url|domain }})</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+        </a>
+        {# --- share --- #}{% include "_share_menu.html" %}{# --- /share --- #}
+      </nav>
+      <header>
+        <div class="meta">
+          {% if a.feed_id %}<a class="feedname" href="{{ root }}/?feed={{ a.feed_id }}&view=all">{{ a.feed_title }}</a>
+          {%- else %}<span class="feedname" title="URL を指定して追加した記事">{{ a.url|domain }}</span>{% endif %}{# --- later_add --- #}
+          <span class="dot">·</span>
+          <time datetime="{{ a.published_at }}">{{ a.published_at|jst }}</time>
+          {% if body.author %}<span class="dot">·</span><span>{{ body.author }}</span>{% endif %}
+          {#- --- watch --- #}
+          {%- if watched and a.id in watched %}<span class="watch-tag" title="注目語を含む記事">注目</span>{% endif %}
+        </div>
+        {% set ja = a.title_ja if (a.title_ja and user.translate_titles) else none %}
+        <h1 class="js-title" data-orig="{{ a.title }}" data-ja="{{ a.title_ja or '' }}">{{ ja or a.title }}</h1>
+        <p class="orig-title js-orig-title" {% if not ja %}hidden{% endif %}>原題: {{ a.title }}</p>
+        {% if a.ai_reason %}<p class="reason"><span class="badge">AI</span>{{ a.ai_reason }}</p>
+        {% elif a.local_reason %}<p class="reason"><span class="badge local">理由</span>{{ a.local_reason }}</p>{# --- local_reason --- #}
+        {% endif %}
+        {% if a.is_ad %}<p class="adnote">この記事は広告と判定されています({{ a.ad_reason }})。</p>{% endif %}
+        {{ actions(a) }}
+      </header>
+
+      <div class="content-switch">
+        <button type="button" class="btn small js-load-full" {% if body.full_status == 'ok' %}hidden{% endif %}>本文を取得(広告を除いて表示)</button>
+        {% if foreign %}
+        <button type="button" class="btn small js-translate" data-cached="{{ '1' if trans_cached else '0' }}"
+                {% if not translate_available and not trans_cached %}disabled title="翻訳サービスの API キーが設定されていません"{% endif %}>
+          {{ '翻訳を表示' if trans_cached else '日本語に翻訳' }}
+        </button>
+        {% endif %}
+        {% if summary_on %}
+        <button type="button" class="btn small js-summary" aria-expanded="false" aria-controls="ai-summary">要点(AI)</button>
+        {% endif %}
+        <span class="muted small js-full-status" aria-live="polite">{% if body.full_status == 'ok' %}元記事から本文を取得して表示しています{% endif %}</span>
+      </div>
+
+      {% if summary_on %}
+      <section class="ai-summary js-summary-box" id="ai-summary" aria-label="記事の要点(AI)" aria-live="polite" hidden>
+        <h2 class="ai-summary-head"><span class="badge">AI</span>要点</h2>
+        <ul class="js-summary-list" hidden></ul>
+        <p class="muted small js-summary-status"></p>
+      </section>
+      {% endif %}
+
+      <div class="content js-content">
+        {% if body.full_status == 'ok' and body.full_html %}
+          {{ body.full_html|safe_html }}
+        {% elif body.summary_html %}
+          {{ body.summary_html|safe_html }}
+        {% else %}
+          <p class="muted">フィードに本文がありません。「本文を取得」を押すか、元記事を開いてください。</p>
+        {% endif %}
+      </div>
+
+      <a class="back-fab js-back" href="{{ root }}/" aria-label="一覧に戻る" title="一覧に戻る">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span class="back-fab-label">一覧に戻る</span>
+      </a>
+
+      {% if later %}
+      {# 「あとで読む」のまとめ読み: 読み終えたら次の記事へ #}
+      <section class="later-bar" aria-label="あとで読む">
+        <span class="later-pos">あとで読む <b>{{ later.pos }}</b> / {{ later.total }}</span>
+        <div class="later-btns">
+          {% if later.next %}<a class="btn ghost" href="{{ root }}/a/{{ later.next }}">読まずに次へ</a>{% endif %}
+          <form method="post" action="{{ root }}/later/{{ a.id }}/done">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <button type="submit" class="btn primary">{{ '読み終えて次へ' if later.next else '読み終えた' }}</button>
+          </form>
+        </div>
+      </section>
+      {% endif %}
+
+      {# --- related --- #}
+      {% if related %}
+      <section class="related-articles" aria-labelledby="related-h">
+        <h2 id="related-h">関連記事</h2>
+        <ul class="related-list">
+          {% for r in related %}
+          {%- set rja = r.title_ja if (r.title_ja and user.translate_titles) else none %}
+          <li>
+            <a href="{{ root }}/a/{{ r.id }}">{{ rja or r.title }}</a>
+            <span class="related-src">{{ r.feed_title }} · <time datetime="{{ r.published_at }}" title="{{ r.published_at|jst }}">{{ r.published_at|ago }}</time></span>
+          </li>
+          {% endfor %}
+        </ul>
+      </section>
+      {% endif %}
+      {# --- /related --- #}
+
+      <footer class="reader-foot">
+        <a class="btn {{ 'ghost' if later else 'primary' }}" href="{{ a.url|http_url }}" target="_blank" rel="noopener noreferrer">元記事を開く({{ a.url|domain }})</a>
+      </footer>
+    </article>
+  </main>
+</div>
+{% endblock %}

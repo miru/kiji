@@ -1,0 +1,32 @@
+{# 脆弱性まとめの部品 #}
+{% macro vbadges(t, show_cves=true) %}
+<div class="vbadges">
+  {% if t.exploited %}<span class="vb exploited" title="{{ 'CISA の「悪用が確認された脆弱性」(KEV)の一覧に載っています' if t.kev else '記事に、実際に悪用されているとの記載があります' }}">悪用あり</span>{% endif %}
+  {% if t.kev %}<span class="vb kev" title="CISA の「悪用が確認された脆弱性」(KEV)の一覧に載っています">CISA KEV</span>{% endif %}
+  {% if t.severity_label %}<span class="vb sev-{{ t.severity }}">{{ t.severity_label }}</span>{% endif %}
+  {% if t.cvss is not none %}<span class="vb cvss">CVSS {{ '%.1f'|format(t.cvss) }}</span>{% endif %}
+  {% if t.product %}<span class="vb product">{{ t.product }}</span>{% endif %}
+  {% if show_cves %}
+  {% for c in t.cves %}<span class="vb cve mono">{{ c }}</span>{% endfor %}
+  {% if t.more_cves %}<span class="vb cve">ほか {{ t.more_cves }} 件</span>{% endif %}
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% macro topic(t) %}
+<article class="vuln-item{{ ' is-read' if t.read }}" id="t-{{ t.rep_id }}" data-ids="{{ t.ids|join(',') }}">
+  {{ vbadges(t) }}
+  <h3><a href="{{ root }}/a/{{ t.rep_id }}">{{ t.title }}</a></h3>
+  {% if t.orig_title %}<p class="orig-title" title="原題">{{ t.orig_title }}</p>{% endif %}
+  {% if t.summary %}<p class="reason"><span class="badge">AI</span>{{ t.summary }}</p>
+  {% elif t.snippet %}<p class="snippet">{{ t.snippet }}</p>{% endif %}
+  <ul class="vsources">
+    {% for a in t.articles %}
+    <li class="{{ 'read' if a.read }}">
+      <a href="{{ root }}/a/{{ a.id }}" title="{{ a.title }}"><span class="feedname">{{ a.feed_title }}</span>{% if t.articles|length > 1 %}<span class="vsrc-title">{{ a.title }}</span>{% endif %}</a>
+      <time datetime="{{ a.published_at }}" title="{{ a.published_at|jst }}">{{ a.published_at|jst('%H:%M') }}</time>
+    </li>
+    {% endfor %}
+  </ul>
+</article>
+{% endmacro %}

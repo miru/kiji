@@ -1,0 +1,53 @@
+{# トップページの「Web で見つけたおすすめ」欄。検索中は JS が終わるのを待って、この欄だけを差し替える #}
+{% if web %}
+<section class="web-section" id="web-picks" aria-labelledby="web-h" data-running="{{ 1 if web.running else 0 }}">
+  <div class="section-head">
+    <h2 id="web-h">Web で見つけたおすすめ</h2>
+    <div class="head-btns">
+      <span class="hint">購読していないサイトから AI が検索 · 24 時間で {{ web.used }}/{{ web.limit }} 回</span>
+      {% if not web.running %}
+      <form method="post" action="{{ root }}/web-picks/search">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <button type="submit" class="btn ghost small" {% if web.remaining <= 0 %}disabled title="24 時間あたりの検索回数の上限に達しています"{% endif %}>今すぐ探す</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  {% if web.running %}
+  <div class="web-searching" role="status" aria-live="polite">
+    <span class="spinner" aria-hidden="true"></span>
+    <span>おすすめ記事を Web で検索中です…<span class="muted small">(数十秒から数分かかります。このまま読み進めてかまいません)</span></span>
+  </div>
+  {% endif %}
+  {% if web.picks %}
+  <div class="web-picks">
+    {% for w in web.picks %}
+    <article class="wpick{{ ' is-read' if w.opened_at }}" data-wid="{{ w.id }}">
+      <div class="meta">
+        <span class="badge web">Web</span>
+        <span class="feedname">{{ w.source or (w.url|domain) }}</span>
+        <span class="dot">·</span>
+        {% if w.page_age %}<span class="age" title="検索結果に表示された更新日(見つけた日時 {{ w.found_at|jst }})">{{ w.page_age }}</span>
+        {% else %}<time class="age" datetime="{{ w.found_at }}" title="見つけた日時 {{ w.found_at|jst }}">{{ w.found_at|ago }}に発見</time>{% endif %}
+      </div>
+      {%- set ja = w.title_ja if (w.title_ja and user.translate_titles) else none %}
+      <h3><a class="js-wopen" href="{{ w.url|http_url }}" target="_blank" rel="noopener noreferrer">{{ ja or w.title }}</a></h3>
+      {%- if ja %}<p class="orig-title" title="原題">{{ w.title }}</p>{% endif %}
+      {% if w.summary %}<p class="snippet">{{ w.summary }}</p>{% endif %}
+      {% if w.reason %}<p class="reason"><span class="badge">AI</span>{{ w.reason }}</p>{% endif %}
+      <button type="button" class="icon-btn js-wdismiss" title="この記事を表示しない" aria-label="この記事を表示しない">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </article>
+    {% endfor %}
+  </div>
+  {% elif not web.running %}
+  <p class="muted small pad-s">
+    {% if web.last and web.last.status == 'error' %}前回の検索は完了しませんでした({{ web.last.error or '原因不明' }})。{% if web.next_at %}{{ web.next_at.isoformat()|jst('%m/%d %H:%M') }} 以降にトップページを開くと、もう一度検索します。{% endif %}
+    {% elif web.last %}前回の検索({{ web.last.started_at|ago }})では、新しい記事は見つかりませんでした。
+    {% elif web.remaining <= 0 %}24 時間あたりの検索回数の上限に達しています。
+    {% else %}まだ検索していません。{% endif %}
+  </p>
+  {% endif %}
+</section>
+{% endif %}

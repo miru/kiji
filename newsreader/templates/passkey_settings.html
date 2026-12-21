@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}パスキー{% endblock %}
+{% block body %}
+<main class="narrow">
+  <h1>パスキー</h1>
+  <p class="small"><a href="{{ root }}/settings">← 設定に戻る</a></p>
+  {% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+
+  <section class="card">
+    <h2>パスキーとは</h2>
+    <p class="muted">スマートフォンやパソコンの指紋・顔認証・PIN で、ユーザー名もパスワードも入力せずにログインできます。
+      ログイン画面の「パスキーでログイン」を押して、登録したパスキーを選びます。</p>
+    <p class="muted small">パスキーでのログインには端末での本人確認(生体認証・PIN)が必要なので、2 段階認証のコードは求めません。
+      パスワードでのログインもこれまでどおり使えます。</p>
+  </section>
+
+  {% if not available %}
+  <section class="card">
+    <h2>状態 <span class="pill">使えません</span></h2>
+    <p class="muted">このサーバーではパスキーが有効になっていません。管理者が設定ファイル(/etc/kiji/kiji.env)に、
+      ブラウザで開くアドレスを書き、サービスを再起動すると使えるようになります。</p>
+    {% if suggestion %}<p class="small">今開いているアドレスなら: <code class="temp">NEWS_PASSKEY_ORIGIN={{ suggestion }}</code></p>
+    {% else %}<p class="small muted">パスキーは https で始まるアドレス(ホスト名。IP アドレスは不可)で開いたときだけ使えます。</p>{% endif %}
+  </section>
+  {% else %}
+
+  <section class="card">
+    <h2>登録したパスキー <span class="pill">{{ passkeys|length }} / {{ max_per_user }}</span></h2>
+    {% if passkeys %}
+    <div class="table-scroll"><table class="table passkey-list">
+      <thead><tr><th>名前</th><th>登録</th><th>最後に使用</th><th></th></tr></thead>
+      <tbody>
+      {% for p in passkeys %}
+      <tr>
+        <td><strong>{{ p.name }}</strong>
+          {% if p.multi_device %} <span class="pill ok" title="パスワード管理アプリなどで、同じアカウントの端末に同期されるパスキー">同期</span>{% endif %}
+          {% if p.rp_id != rp_id %} <span class="pill warn" title="登録したときのアドレス({{ p.rp_id }})と今の設定が違うため、ログインに使えません">使えません</span>{% endif %}</td>
+        <td class="nowrap">{{ p.created_at|jst }}</td>
+        <td class="nowrap">{{ p.last_used_at|jst if p.last_used_at else '—' }}</td>
+        <td class="right">
+          <details class="admin-reauth">
+            <summary class="btn small ghost">削除</summary>
+            <form method="post" action="{{ root }}/settings/passkeys/{{ p.id }}/delete" class="admin-reauth-form js-confirm" data-confirm="パスキー「{{ p.name }}」を削除しますか?(この端末以外のログイン状態も解除されます)">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}">
+              <input name="password" type="password" autocomplete="current-password" required placeholder="現在のパスワード" aria-label="現在のパスワード(本人確認)">
+              {% if needs_code %}<input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required placeholder="認証アプリのコード" aria-label="認証アプリのコード(本人確認)" spellcheck="false" autocapitalize="off">{% endif %}
+              <button class="btn small danger" type="submit">削除する</button>
+            </form>
+          </details>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    {% else %}
+    <p class="muted">まだ登録していません。</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>パスキーを追加する</h2>
+    {% if passkeys|length >= max_per_user %}
+    <p class="muted">これ以上は追加できません。使っていないパスキーを削除してください。</p>
+    {% else %}
+    <p class="muted">本人確認のため、現在のパスワード{% if needs_code %}と認証アプリのコード{% endif %}を入力してから、端末の案内に従ってパスキーを作成します。
+      使う端末(スマートフォン、パソコン、パスワード管理アプリ)ごとに追加できます。</p>
+    <form method="post" action="{{ root }}/settings/passkeys/options" class="stack js-passkey-register">
+      <label>名前(どの端末のパスキーか分かるように)<input name="name" maxlength="{{ name_max }}" placeholder="例: 自宅の PC、スマートフォン" autocomplete="off"></label>
+      <label>現在のパスワード<input name="password" type="password" autocomplete="current-password" required></label>
+      {% if needs_code %}<label>認証アプリのコード(またはリカバリーコード)<input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required spellcheck="false" autocapitalize="off"></label>{% endif %}
+      <div class="row-btns"><button class="btn primary" type="submit">パスキーを追加</button></div>
+      <p class="passkey-status small" role="status" aria-live="polite"></p>
+    </form>
+    <noscript><p class="muted small">パスキーの追加には JavaScript が必要です。</p></noscript>
+    {% endif %}
+    <p class="muted small">パスキーはこのサーバーのアドレス({{ rp_id }})に結び付きます。アドレスを変えると、登録したパスキーは使えなくなります。</p>
+  </section>
+  <script src="{{ root }}/static/passkey.js?v=25" defer></script>
+  {% endif %}
+</main>
+{% endblock %}

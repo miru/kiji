@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <title>kiji</title>
+  <rect width="512" height="512" rx="112" fill="#FFF3DC"/>
+  <g transform="translate(4 -24)">
+  <!-- 尾羽 -->
+  <path d="M300 330 C 380 290, 430 200, 452 96" stroke="#2E8B62" stroke-width="54" stroke-linecap="round" fill="none"/>
+  <path d="M404 236 l 44 22 M430 170 l 44 16" stroke="#FFF3DC" stroke-width="14" stroke-linecap="round"/>
+  <!-- 体と頭 -->
+  <circle cx="246" cy="322" r="126" fill="#2E8B62"/>
+  <circle cx="188" cy="204" r="88" fill="#2E8B62"/>
+  <path d="M196 124 C 192 92, 214 78, 230 90 C 220 100, 218 112, 222 126 Z" fill="#2E8B62"/>
+  <!-- 翼 -->
+  <path d="M262 330 C 290 300, 346 300, 360 336" stroke="#FFF3DC" stroke-width="14" stroke-linecap="round" fill="none"/>
+  <!-- 顔 -->
+  <circle cx="164" cy="196" r="42" fill="#E8453C"/>
+  <circle cx="160" cy="194" r="15" fill="#1F2A44"/>
+  <circle cx="155" cy="188" r="5" fill="#FFF3DC"/>
+  <!-- くちばし -->
+  <path d="M104 214 L 72 228 L 106 238 Z" fill="#F2B33D" stroke="#F2B33D" stroke-width="10" stroke-linejoin="round"/>
+  </g>
+</svg>

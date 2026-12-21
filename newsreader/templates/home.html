@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% from "_macros.html" import pick_card, row with context %}
+{% from "_vuln.html" import vbadges %}
+{% block title %}{% if feed %}{{ feed.title }}{% elif folder is not none %}{{ folder or 'フォルダなし' }}{% elif view in ('later', 'later_done') %}あとで読む{% else %}ホーム{% endif %}{% endblock %}
+{% block body %}
+{# 「すべて既読にする」: 今見ている一覧(全体・フォルダ・フィード)の未読を、ページをまたいでまとめて既読にする #}
+{% macro mark_all_form(base) %}
+{% set list_name = feed.title if feed else ((folder or 'フォルダなし') if folder is not none else 'すべてのフォルダ') %}
+<form method="post" action="{{ root }}/mark-all-read" class="js-confirm"
+      data-confirm="「{{ list_name }}」の未読記事 {{ unread_total }} 件をすべて既読にしますか?">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  <input type="hidden" name="view" value="{{ view }}">
+  {% if folder is not none %}<input type="hidden" name="has_folder" value="1"><input type="hidden" name="folder" value="{{ folder }}">{% endif %}
+  {% if feed %}<input type="hidden" name="feed" value="{{ feed.id }}">{% endif %}
+  <input type="hidden" name="upto" value="{{ upto }}">
+  <input type="hidden" name="next" value="{{ base }}view={{ view }}">
+  <button type="submit" class="btn ghost small">すべて既読にする({{ unread_total }} 件)</button>
+</form>
+{% endmacro %}
+{% set later_view = view in ('later', 'later_done') %}
+{% set history_view = view in ('history', 'history_opened') %}{# --- read-history --- #}
+<div class="layout">
+  {% include "_sidebar.html" %}
+  {# 「あとで読む」はスクロールで既読にしない(読み終えたかどうかは利用者が決める) #}
+  <main class="main" data-scroll-read="{{ 1 if user.mark_read_on_scroll and not later_view and not history_view else 0 }}">
+    {% if msg %}<div class="flash">{{ msg }}{% include "_undo_read.html" %}</div>{% endif %}{# --- read-history --- #}
+
+    {% if not has_subs and not later_view %}{# --- later_add --- 購読が無くても、URL で入れた記事は読める #}
+    <section class="empty">
+      <h2>まだ購読しているフィードがありません</h2>
+      <p><a href="{{ root }}/settings#opml">設定</a>から OPML ファイル(Feedly などから書き出したもの)を取り込むか、フィードの URL を追加してください。</p>
+    </section>
+    {% else %}
+
+    <div class="page-head">
+      <div>
+        <h1>
+          {% if feed %}{{ feed.title }}
+          {% elif folder is not none %}{{ folder or 'フォルダなし' }}
+          {% elif later_view %}あとで読む
+          {% elif history_view %}最近読んだ記事
+          {% elif view == 'ads' %}広告として除外した記事
+          {% elif view == 'all' %}すべての記事
+          {% else %}今日のニュース{% endif %}
+        </h1>
+        {% if later_view %}<p class="sub">{% if view == 'later' %}気になった記事を入れておき、あとでまとめて読めます。新しく入れた順に並びます{% else %}読み終えた記事です。新しく読み終えた順に並びます{% endif %}</p>
+        {% elif history_view %}<p class="sub">{% if view == 'history' %}既読にした記事です。新しく既読にした順に並びます(スクロールや「すべて既読にする」で既読にした記事も含みます){% else %}記事画面で開いた記事です。新しく開いた順に並びます{% endif %}</p>
+        {% elif last_job %}<p class="sub">最終更新 {{ last_job|ago }}</p>{% endif %}
+      </div>
+      {% set base = '/?' ~ ('folder=' ~ (folder|urlencode) ~ '&' if folder is not none else '') ~ ('feed=' ~ feed.id ~ '&' if feed else '') %}
+      {% if later_view %}
+      <div class="segmented" role="tablist">
+        <a href="{{ root }}/?view=later" class="{{ 'on' if view == 'later' }}">これから読む</a>
+        <a href="{{ root }}/?view=later_done" class="{{ 'on' if view == 'later_done' }}">読み終えた{% if later_done_total %} {{ later_done_total }}{% endif %}</a>
+      </div>
+      {% elif history_view %}{# --- read-history --- #}
+      <div class="segmented" role="tablist">
+        <a href="{{ root }}/?view=history" class="{{ 'on' if view == 'history' }}">すべての既読</a>
+        <a href="{{ root }}/?view=history_opened" class="{{ 'on' if view == 'history_opened' }}">開いた記事</a>
+      </div>
+      {% else %}
+      <div class="head-btns page-btns">
+        {# --- digest --- 未読が溜まっているときは、ダイジェストへの案内を出す #}
+        {% if view == 'unread' and not feed and unread_total >= digest_hint %}
+        <a class="btn ghost small" href="{{ root }}/digest?scope={{ ('f:' ~ folder)|urlencode if folder is not none else 'all' }}">ダイジェストで読む</a>
+        {% endif %}
+        {% if unread_total and (folder is not none or feed) %}{{ mark_all_form(base) }}{% endif %}
+        <div class="segmented" role="tablist">
+          <a href="{{ root }}{{ base }}view=unread" class="{{ 'on' if view == 'unread' }}">未読</a>
+          <a href="{{ root }}{{ base }}view=all" class="{{ 'on' if view == 'all' }}">すべて</a>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+
+    {% if vuln_card %}
+    {% set vq = ('?folder=' ~ (folder|urlencode) if folder is not none else '') %}
+    <section class="vuln-card" aria-labelledby="vuln-h">
+      <div class="vuln-card-head">
+        <h2 id="vuln-h"><a href="{{ root }}/vuln{{ vq }}">脆弱性ニュース</a></h2>
+        <span class="muted small">過去 {{ settings.vuln_digest_days }} 日の未読 {{ vuln_card.stats.unread }} 件 · {{ vuln_card.stats.unread_topics }} トピック</span>
+        {% if vuln_card.stats.exploited %}<span class="vb exploited">悪用あり {{ vuln_card.stats.exploited }}</span>{% endif %}
+        {% if vuln_card.stats.critical %}<span class="vb sev-critical">緊急 {{ vuln_card.stats.critical }}</span>{% endif %}
+        <a class="btn ghost small" href="{{ root }}/vuln{{ vq }}">まとめを見る</a>
+      </div>
+      <ul class="vuln-top">
+        {% for t in vuln_card.top %}
+        <li>
+          {{ vbadges(t, show_cves=false) }}
+          <a href="{{ root }}/vuln{{ vq }}#t-{{ t.rep_id }}">{{ t.title }}</a>
+          {% if t.articles|length > 1 %}<span class="count">{{ t.articles|length }} 件</span>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+
+    {% if picks %}
+    <section class="picks-section" aria-labelledby="picks-h">
+      <div class="section-head">
+        <h2 id="picks-h">あなたへのおすすめ</h2>
+        <span class="hint">興味あり・興味なしを付けるほど精度が上がります</span>
+      </div>
+      <div class="picks">
+        {% for a in picks %}{{ pick_card(a) }}{% endfor %}
+      </div>
+    </section>
+    {% endif %}
+
+    {% include "_webpicks.html" %}
+
+    <section class="list-section">
+      {% if later_view and later_tab_total %}
+      {% set later_label = 'これから読む' if view == 'later' else '読み終えた' %}
+      <div class="section-head later-tools">
+        <span class="muted small">{{ later_tab_total }} 件</span>
+        <div class="head-btns">
+          <a class="btn ghost small" href="{{ root }}/later/export?view={{ view }}" download>URL一覧をダウンロード</a>
+          <form method="post" action="{{ root }}/later/clear" class="js-confirm"
+                data-confirm="「{{ later_label }}」の記事 {{ later_tab_total }} 件をすべて、あとで読むから削除しますか?元に戻すことはできません(記事そのものは消えません)。">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <input type="hidden" name="view" value="{{ view }}">
+            <input type="hidden" name="upto" value="{{ later_upto }}">
+            <button type="submit" class="btn ghost small danger">すべて削除({{ later_tab_total }} 件)</button>
+          </form>
+        </div>
+      </div>
+      {% endif %}
+      {% if view == 'later' %}
+      {# --- later_add --- URL を貼り付けてあとで読むに入れる #}
+      <form method="post" action="{{ root }}/later/add" class="add-feed later-add-form">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input type="url" name="url" required maxlength="2048" placeholder="記事の URL を貼り付けて追加" aria-label="記事の URL" inputmode="url" autocomplete="off">
+        <button type="submit" class="btn small">追加</button>
+        <a class="muted small" href="{{ root }}/later/add">ブックマークレット・共有から追加</a>
+      </form>
+      {% endif %}
+      {% if view == 'later' %}
+      {# この端末に保存(オフラインで読む)。Service Worker が使えるときだけ static/offline.js が表示する #}
+      <div class="offline-tools" hidden>
+        <button type="button" class="btn ghost small js-offline-save" hidden>この端末に保存</button>
+        <span class="muted small js-offline-status" aria-live="polite"></span>
+      </div>
+      {% endif %}
+      {% if not later_view and not history_view %}{# あとで読む・最近読んだは上の切り替えで分かるので、見出しを出さない #}
+      <div class="section-head">
+        <h2>{% if picks %}その他の新着{% else %}記事{% endif %}</h2>
+        <div class="head-btns">
+          {% if items and view == 'unread' %}
+          <button type="button" class="btn ghost small js-mark-page">表示中の記事を既読にする</button>
+          {% endif %}
+          {# フォルダ・フィードの一覧では、おすすめに埋もれないよう見出しの横(上の page-head)に出す #}
+          {% if unread_total and folder is none and not feed %}{{ mark_all_form(base) }}{% endif %}
+        </div>
+      </div>
+      {% endif %}
+      {% if items %}
+      <div class="rows">
+        {% for a in items %}{{ row(a) }}{% endfor %}
+      </div>
+      {% else %}
+      {% if view == 'later' %}
+      <p class="muted pad">これから読む記事はありません。一覧や記事の画面で <svg class="inline-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 4h11v16l-5.5-3.8L6.5 20z"/></svg>(あとで読む)を押すと、ここに入ります。</p>
+      {% elif view == 'later_done' %}
+      <p class="muted pad">読み終えた記事はまだありません。</p>
+      {% elif history_view %}
+      <p class="muted pad">{% if view == 'history' %}既読にした記事はまだありません。{% else %}開いた記事はまだありません。{% endif %}</p>
+      {% else %}
+      <p class="muted pad">表示する記事はありません。{% if view == 'unread' %}<a href="{{ root }}{{ base }}view=all">すべての記事</a>を表示できます。{% endif %}</p>
+      {% endif %}
+      {% endif %}
+      {# 一覧の「次へ」は、このページの最後の記事の位置から続ける(読んで減った分を飛ばさない)。
+         JavaScript が使えるときは、下までスクロールすると data-more の続きを読み込んで一覧に足し(static/app.js)、
+         「次へ」は隠す。JavaScript が無効なときは、これまでどおり「次へ」でページを送る #}
+      <div class="pager"{% if more_url and items %} data-more="{{ root }}{{ more_url }}"{% endif %}>
+        {% if by_cursor %}<a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}">最初のページへ</a>
+        {% elif page > 1 %}<a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}&page={{ page - 1 }}">前へ</a>{% endif %}
+        {% if has_more %}<span class="js-next"><a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}&page={{ page + 1 }}{% if next_after %}&after={{ next_after|urlencode }}{% endif %}">次へ</a></span>{% endif %}
+      </div>
+      {% if ad_count and view != 'ads' and not later_view and not history_view and not feed and folder is none %}
+      <p class="muted small center">広告と判定して非表示にした記事が {{ ad_count }} 件あります。<a href="{{ root }}/?view=ads">確認する</a></p>
+      {% endif %}
+      {% if muted_count %}
+      <p class="muted small center">ミュートする語を含むため表示しなかった記事が {{ muted_count }} 件あります。<a href="{{ root }}/muted">確認する</a></p>
+      {% endif %}
+      {% if user.mark_read_on_scroll and (items or picks) and not later_view and not history_view %}
+      {# スクロールで既読: 最後の記事も画面の上まで送れるように、一覧の下に 1 画面分の空白を置く #}
+      <div class="scroll-read-spacer">
+        {% if has_more %}<span class="js-next"><a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}&page={{ page + 1 }}{% if next_after %}&after={{ next_after|urlencode }}{% endif %}">次のページへ</a></span>
+        {% else %}<span>一覧の終わりです</span>{% endif %}
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
+  </main>
+</div>
+{% endblock %}

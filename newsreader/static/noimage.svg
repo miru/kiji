@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 160" width="240" height="160">
+  <title>NO IMAGE</title>
+  <!-- 画像の無い記事に出す絵(雉のアイコンと同じ 5 色)。背景は透明で、一覧の枠の色(ライト・ダーク)の上に出る。
+       中身は、おすすめのカード(横 2:1)と狭い画面の一覧(約 1.3:1)で切り取られても見える範囲(x 18〜222、y 24〜136)に置く -->
+  <!-- 空っぽの額縁 -->
+  <g transform="rotate(-6 66 66)">
+    <rect x="38" y="42" width="56" height="46" rx="8" fill="#FFF3DC" stroke="#F2B33D" stroke-width="5"/>
+    <path d="M58 58 C 58 49, 74 49, 74 58 C 74 64, 66 64, 66 71" stroke="#2E8B62" stroke-width="5" stroke-linecap="round" fill="none"/>
+    <circle cx="66" cy="79" r="3.2" fill="#2E8B62"/>
+  </g>
+  <g transform="translate(0 -4)">
+  <!-- 尾羽 -->
+  <path d="M168 92 C 190 82, 204 62, 208 38" stroke="#2E8B62" stroke-width="13" stroke-linecap="round" fill="none"/>
+  <path d="M195 70 l 11 5 M202 52 l 11 3" stroke="#FFF3DC" stroke-width="3.5" stroke-linecap="round"/>
+  <!-- 足 -->
+  <path d="M142 112 v 7 M156 112 v 7" stroke="#F2B33D" stroke-width="4.5" stroke-linecap="round"/>
+  <!-- 体と頭(ころんと丸く) -->
+  <ellipse cx="150" cy="92" rx="30" ry="25" fill="#2E8B62"/>
+  <circle cx="134" cy="66" r="22" fill="#2E8B62"/>
+  <path d="M136 45 C 135 36, 142 32, 147 36 C 143 38, 141 41, 142 46 Z" fill="#2E8B62"/>
+  <!-- 翼 -->
+  <path d="M150 94 C 157 86, 170 87, 173 96" stroke="#FFF3DC" stroke-width="3.5" stroke-linecap="round" fill="none"/>
+  <!-- 顔(額縁のほうを見て、首をかしげる) -->
+  <circle cx="126" cy="64" r="11" fill="#E8453C"/>
+  <circle cx="124" cy="63" r="5.2" fill="#1F2A44"/>
+  <circle cx="122.4" cy="61.2" r="1.8" fill="#FFF3DC"/>
+  <path d="M112 68 L 102 72 L 112 76 Z" fill="#F2B33D" stroke="#F2B33D" stroke-width="2.5" stroke-linejoin="round"/>
+  </g>
+  <!-- 文字 -->
+  <text x="120" y="133" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif"
+        font-size="17" font-weight="800" letter-spacing="3" fill="#2E8B62">NO IMAGE</text>
+</svg>

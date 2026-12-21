@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_vuln.html" import topic with context %}
+{% block title %}脆弱性まとめ{% endblock %}
+{% block body %}
+<div class="layout">
+  {% include "_sidebar.html" %}
+  <main class="main" data-scroll-read="{{ 1 if user.mark_read_on_scroll else 0 }}">
+    {% if msg %}<div class="flash">{{ msg }}{% include "_undo_read.html" %}</div>{% endif %}{# --- read-history --- #}
+    {% set q = ('folder=' ~ (folder|urlencode) ~ '&' if folder is not none else '') %}
+
+    <div class="page-head">
+      <div>
+        <h1>脆弱性まとめ{% if folder is not none %} <span class="muted h1-sub">{{ folder or 'フォルダなし' }}</span>{% endif %}</h1>
+        <p class="sub">
+          過去 {{ period }} 日 ·
+          {% if view == 'unread' and not stats.unread %}未読はありません
+          {% elif view == 'unread' %}未読 {{ stats.unread }} 件をトピック {{ stats.topics }} 件にまとめています
+          {% else %}{{ stats.articles }} 件をトピック {{ stats.topics }} 件にまとめています{% endif %}
+        </p>
+      </div>
+      <div class="segmented" role="tablist">
+        <a href="{{ root }}/vuln?{{ q }}view=unread&days={{ period }}" class="{{ 'on' if view == 'unread' }}">未読</a>
+        <a href="{{ root }}/vuln?{{ q }}view=all&days={{ period }}" class="{{ 'on' if view == 'all' }}">すべて</a>
+      </div>
+    </div>
+
+    <div class="vuln-toolbar">
+      <div class="vuln-stats">
+        {% if stats.exploited %}<span class="vb exploited">悪用あり {{ stats.exploited }}</span>{% endif %}
+        {% if stats.critical %}<span class="vb sev-critical">緊急 {{ stats.critical }}</span>{% endif %}
+        <span class="period">期間:
+          {% for d in (1, 3, 7, 14, 30) %}<a href="{{ root }}/vuln?{{ q }}view={{ view }}&days={{ d }}" class="{{ 'on' if d == period }}">{{ d }}日</a>{% endfor %}
+        </span>
+      </div>
+      {% if unread_total %}
+      <form method="post" action="{{ root }}/mark-all-read" class="js-confirm"
+            data-confirm="脆弱性ニュースの未読 {{ unread_total }} 件をすべて既読にしますか?(表示している期間より前の記事も含みます)">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input type="hidden" name="view" value="vuln">
+        {% if folder is not none %}<input type="hidden" name="has_folder" value="1"><input type="hidden" name="folder" value="{{ folder }}">{% endif %}
+        <input type="hidden" name="upto" value="{{ upto }}">
+        <input type="hidden" name="next" value="/vuln?{{ q }}view={{ view }}&days={{ period }}">
+        <button type="submit" class="btn ghost small">すべて既読にする({{ unread_total }} 件)</button>
+      </form>
+      {% endif %}
+    </div>
+    <p class="muted small vuln-note">
+      見出しに「脆弱性」「CVE 番号」「zero-day」などを含む記事を、通常の一覧から外してここにまとめています。同じ日の同じ CVE 番号{% if ai_enabled %}・同じ製品{% endif %}の記事は 1 件のトピックになります。
+      {% if not ai_enabled %}AI 機能(Claude API または OpenAI 互換 API)を有効にすると、記事ごとの日本語の一行要約と深刻度・悪用状況の判定が付きます。{% endif %}
+      <a href="{{ root }}/settings#reading">設定</a>でまとめをやめて通常の一覧に戻せます。
+    </p>
+
+    {% if days %}
+    <div class="vuln-days">
+      {% for d in days %}
+      <section class="vuln-day" aria-label="{{ d.day|jday }}">
+        <div class="section-head">
+          <h2>{{ d.day|jday }} <span class="muted small">{{ d.topics|length }} トピック{% if d.unread %} · 未読 {{ d.unread }} 件{% endif %}</span></h2>
+          {% if d.unread %}<button type="button" class="btn ghost small js-mark-ids" data-ids="{{ d.ids|join(',') }}">この日を既読にする</button>{% endif %}
+        </div>
+        <div class="vuln-list">
+          {% for t in d.topics %}{{ topic(t) }}{% endfor %}
+        </div>
+      </section>
+      {% endfor %}
+    </div>
+    {% if user.mark_read_on_scroll %}
+    <div class="vuln-end"><span>一覧の終わりです</span></div>
+    {% endif %}
+    {% else %}
+    <p class="muted pad">{% if view == 'unread' %}未読の脆弱性ニュースはありません。<a href="{{ root }}/vuln?{{ q }}view=all&days={{ period }}">既読も表示</a>できます。{% else %}この期間の脆弱性ニュースはありません。{% endif %}</p>
+    {% endif %}
+  </main>
+</div>
+{% endblock %}

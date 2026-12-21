@@ -1,0 +1,12 @@
+[Unit]
+Description=kiji のデータベースを毎日バックアップする
+
+[Timer]
+# 毎日 4:30(サーバの時刻)ごろ。止まっていて実行できなかった分は、次に起動したときに実行する
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=30min
+Persistent=true
+Unit=kiji-backup.service
+
+[Install]
+WantedBy=timers.target

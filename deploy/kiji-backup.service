@@ -1,0 +1,39 @@
+[Unit]
+Description=kiji のデータベースのバックアップ
+# 毎日 kiji-backup.timer から起動する。手動で取るときは sudo kiji-admin backup
+After=local-fs.target
+
+[Service]
+Type=oneshot
+User=kiji
+Group=kiji
+WorkingDirectory=/opt/kiji/app
+# kiji.env に NEWS_DATA_DIR が無い古い設定でも動くように既定値を入れておく(kiji.env の値が優先)
+Environment=NEWS_DATA_DIR=/var/lib/kiji
+EnvironmentFile=/etc/kiji/kiji.env
+# 置き場所は NEWS_BACKUP_DIR(既定 /var/lib/kiji/backups)、残す世代数は NEWS_BACKUP_KEEP(既定 7、0 で無効)
+ExecStart=/opt/kiji/venv/bin/python -m newsreader backup --scheduled
+# バックアップは kiji ユーザーだけが読めるようにする(ファイル 0600 / ディレクトリ 0700)
+UMask=0077
+# 取得や AI 判定より優先度を下げる
+Nice=10
+IOSchedulingClass=idle
+
+# 保護設定(/usr・/etc などは読み取り専用。NEWS_BACKUP_DIR を /var/lib/kiji の外にしても書き込めるよう full にしている)
+# バックアップはネットワークを使わないので、ネットワークとデバイスから切り離す
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateNetwork=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+# 想定外のシステムコールは、プロセスを強制終了せずにエラーにする(失敗の理由が管理画面に記録されるように)
+SystemCallErrorNumber=EPERM
+ProtectSystem=full
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=

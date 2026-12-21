@@ -1,0 +1,377 @@
+{% extends "base.html" %}
+{% block title %}設定{% endblock %}
+{% block body %}
+<main class="narrow wide-ish">
+  <h1>設定</h1>
+  {% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+
+  <nav class="tabs">
+    <a href="#profile">興味プロファイル</a><a href="#reading">読み方</a><a href="#display">表示</a><a href="#watch">注目語</a><a href="#mute">表示しない語</a><a href="#websearch">Web 検索</a><a href="#share">共有</a>{% if notify_on %}<a href="#notify">脆弱性の通知</a>{% endif %}<a href="#cleanup">整理の候補</a><a href="#subs">購読フィード</a>{# --- twofa --- #}<a href="#twofa">2 段階認証</a>{# --- /twofa --- #}{# --- passkey --- #}<a href="#passkeys">パスキー</a>{# --- /passkey --- #}<a href="#opml">取り込み・書き出し</a><a href="{{ root }}/password">パスワード</a>
+  </nav>
+
+  <section id="profile" class="card">
+    <h2 id="profile-h">興味プロファイル</h2>
+    <p class="muted">おすすめ記事を選ぶときの手がかりです。関心のある分野やキーワード、あまり興味がないものを自由に書いてください。
+      空欄のときは購読フォルダの構成から推定します。</p>
+    <form method="post" action="{{ root }}/settings/profile" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <textarea name="profile" rows="12" aria-labelledby="profile-h" placeholder="{{ default_profile }}">{{ user.interest_profile }}</textarea>
+      <div class="row-btns">
+        <button class="btn primary" type="submit">保存</button>
+      </div>
+    </form>
+    <form method="post" action="{{ root }}/settings/profile/ai" class="inline-form">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      {# --- openai_compat --- 使うサービスが設定済みでも NEWS_AI_ENABLED=false なら「無効にしてある」と出す #}
+      {% set ai_ready = (settings.has_anthropic_key if settings.ai_provider != 'openai_compat' else (settings.openai_compat_base_url and settings.openai_compat_model)) %}
+      {% set ai_off_reason = 'サーバーの設定(NEWS_AI_ENABLED)で無効にしてあります' if ai_ready else ('OpenAI 互換 API の接続先またはモデルが未設定です' if settings.ai_provider == 'openai_compat' else 'API キーまたは接続先が未設定です') %}
+      <button class="btn ghost" type="submit" {% if not ai_enabled %}disabled title="AI が無効です({{ ai_off_reason }})"{% endif %}>
+        最近の反応から AI で書き直す
+      </button>
+      <span class="muted small">{% if ai_enabled %}興味あり・あとで読む・興味なしを付けた記事をもとに提案します(上書き保存されます)。{% else %}AI 判定は無効です({{ ai_off_reason }})。ローカル判定のみで動作しています。{% endif %}</span>
+    </form>
+  </section>
+
+  <section id="reading" class="card">
+    <h2>読み方</h2>
+    <form method="post" action="{{ root }}/settings/reading" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label class="check wrap">
+        <input type="checkbox" name="scroll_read" value="1" {{ 'checked' if user.mark_read_on_scroll }}>
+        スクロールで画面の上に消えた記事を既読にする
+      </label>
+      <p class="muted small">記事一覧で、画面に表示された記事がスクロールで画面の上端より上に出ると既読になります。一度も画面に表示されなかった記事は既読になりません。</p>
+      <label>
+        <span>一覧の並び順</span>
+        <select name="list_order">
+          <option value="new" {{ 'selected' if user.list_order != 'old' }}>新しい記事から</option>
+          <option value="old" {{ 'selected' if user.list_order == 'old' }}>古い記事から</option>
+        </select>
+      </label>
+      <p class="muted small">未読・すべての記事・フォルダ・フィードの一覧に使います。「古い記事から」にすると、たまった未読を公開された順に読めます。おすすめ・あとで読む・読んだ記事の並びは変わりません。</p>
+      <label class="check wrap">
+        <input type="checkbox" name="translate_titles" value="1" {{ 'checked' if user.translate_titles }}>
+        外国語の記事の見出しを日本語に翻訳して表示する
+      </label>
+      <label class="check wrap">
+        <input type="checkbox" name="translate_body_auto" value="1" {{ 'checked' if user.translate_body_auto }}>
+        外国語の記事を開いたら、本文も自動で日本語に翻訳する
+      </label>
+      {% if translate_provider %}
+      <p class="muted small">見出しは記事の取得時にまとめて翻訳し、原題も小さく表示します。本文は記事画面の「日本語に翻訳」で翻訳でき、翻訳した結果は保存して再利用します。</p>
+      {% else %}
+      <p class="muted small">翻訳サービスの API キーが設定されていないため、現在は翻訳されません。</p>
+      {% endif %}
+      {% if user.is_admin %}
+      <label class="engine">
+        <span>翻訳エンジン(全員共通)</span>
+        <select name="translate_provider" {% if not translate_provider %}disabled{% endif %}>
+          {% for name, label, ok in providers %}
+          <option value="{{ name }}" {{ 'selected' if name == translate_provider }} {{ '' if ok else 'disabled' }}>{{ label }}{{ '' if ok else ('(AI は OpenAI 互換に設定)' if name == 'claude' and settings.ai_provider == 'openai_compat' else '(キー未設定)') }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <p class="muted small">API キーはサーバーの /etc/kiji/kiji.env に設定します(ANTHROPIC_API_KEY・DEEPL_API_KEY・GOOGLE_TRANSLATE_API_KEY・OPENAI_API_KEY・GEMINI_API_KEY。OpenAI 互換は NEWS_OPENAI_COMPAT_BASE_URL と NEWS_OPENAI_COMPAT_MODEL)。変更後は再起動が必要です。DeepL と Google 翻訳は機械翻訳、Claude・OpenAI・Gemini・OpenAI 互換は AI による翻訳です。翻訳済みの記事は、エンジンを変えても保存した訳を表示します。</p>
+      {% elif translate_provider %}
+      <p class="muted small">翻訳エンジン: {{ provider_label(translate_provider) }}(管理者が設定します)</p>
+      {% endif %}
+      <label class="check wrap">
+        <input type="checkbox" name="vuln_digest" value="1" {{ 'checked' if user.vuln_digest }}>
+        脆弱性関連のニュースを通常の一覧から外し、「脆弱性まとめ」にまとめる
+      </label>
+      <p class="muted small">見出しに「脆弱性」「CVE 番号」「zero-day」などを含む記事を、日ごと・CVE 番号ごとにまとめて表示します。フィードを選んだ一覧と「あとで読む」には、これまでどおり表示されます。{% if ai_enabled %}記事ごとに AI で日本語の一行要約と深刻度・悪用状況を付けます(脆弱性記事はおすすめの AI 判定の対象から外れます)。{% endif %}</p>
+      <label class="check wrap">
+        <input type="checkbox" name="show_thumbs" value="1" {{ 'checked' if user.show_thumbs }}>
+        記事一覧に画像(サムネイル)を表示する
+      </label>
+      <p class="muted small">フィードや元記事の画像をサーバーが取得して縮小し、一覧の右側に表示します(ブラウザから元のサイトへは接続しません)。画像の無い記事には「NO IMAGE」の画像を出します。画像は一覧に初めて表示されたときに取得するので、最初は少し遅れて表示されます。</p>
+      <label class="check wrap">
+        <input type="checkbox" name="cluster_news" value="1" {{ 'checked' if user.cluster_news }}>
+        同じニュースをまとめる
+      </label>
+      <p class="muted small">購読している複数のサイトが同じ話題を報じたとき、一覧では 1 件(最初に報じた記事)にまとめ、「ほか N 件」から他のサイトの記事も開けるようにします。見出しの似ている度合いで判定するため、まとめ損ねることがあります。代表の記事を開いても、まとめた他の記事は既読になりません。</p>
+      {% if settings.ai_enabled and settings.summary_daily_limit > 0 %}
+      <label class="check wrap">
+        <input type="checkbox" name="summary_auto" value="1" {{ 'checked' if user.summary_auto }}>
+        記事を開いたら、要点(AI)を自動で表示する
+      </label>
+      <p class="muted small">記事画面の「要点(AI)」で、AI が記事の要点を日本語で 3 行にまとめて本文の上に表示します(外国語の記事も日本語で)。まとめた要点は保存して全員で再利用します。新しくまとめるのは 24 時間で {{ settings.summary_daily_limit }} 件までです。</p>
+      {% endif %}
+      <div class="row-btns"><button class="btn primary" type="submit">保存</button></div>
+    </form>
+  </section>
+
+  {# --- display-prefs --- #}
+  <section id="display" class="card">
+    <h2>表示</h2>
+    <p class="muted">記事画面の本文の文字の大きさ・行間・幅と、画面の配色を選べます。この利用者のすべての端末に反映されます。</p>
+    {% set dp = display_prefs(user) %}
+    {% set labels = {'font': '文字の大きさ', 'line_height': '行間', 'width': '本文の幅', 'theme': '配色'} %}
+    <form method="post" action="{{ root }}/settings/display" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <div class="display-grid">
+        {% for name, col, choices, default in display_fields %}
+        <label class="engine">
+          <span>{{ labels[name] }}</span>
+          <select name="{{ name }}">
+            {% for value, label in choices %}
+            <option value="{{ value }}" {{ 'selected' if dp[name] == value }}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        {% endfor %}
+      </div>
+      <p class="muted small">「自動」は端末(OS・ブラウザ)のライト・ダークの設定に合わせます。文字の大きさ・行間・幅は記事画面の本文に使います。</p>
+      <div class="row-btns"><button class="btn primary" type="submit">保存</button></div>
+    </form>
+  </section>
+  {# --- /display-prefs --- #}
+  {# --- watch --- #}
+  <section id="watch" class="card">
+    <h2 id="watch-h">注目語</h2>
+    <p class="muted">見出し(原題・訳)や本文の冒頭にここに書いた語を含む記事に「注目」の印を付け、「あなたへのおすすめ」の先頭に出します(最大 {{ watch_picks_max }} 件。既読の記事は出しません)。1 行に 1 語ずつ書いてください。</p>
+    <form method="post" action="{{ root }}/settings/watch" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <textarea name="words" rows="4" aria-labelledby="watch-h" placeholder="例:&#10;ゼロデイ&#10;新型EV" aria-describedby="watch-note">{{ user.watch_words }}</textarea>
+      <p class="muted small" id="watch-note">大文字・小文字、全角・半角の違いは区別しません。表示しない語(ミュート)も含む記事はミュートが優先され、表示しません。{{ mute_max_words }} 語まで、1 語 {{ mute_max_len }} 文字まで。</p>
+      <div class="row-btns"><button class="btn primary" type="submit">保存</button></div>
+    </form>
+  </section>
+  {# --- /watch --- #}
+
+  <section id="mute" class="card">
+    <h2 id="mute-h">表示しない語(ミュート)</h2>
+    <p class="muted">見出し(原題・訳)や本文の冒頭にここに書いた語を含む記事を、未読・すべての記事・フォルダとフィードの一覧・おすすめ・脆弱性まとめ・未読数から外します。1 行に 1 語ずつ書いてください。</p>
+    <form method="post" action="{{ root }}/settings/mute" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <textarea name="words" rows="6" aria-labelledby="mute-h" placeholder="例:&#10;ネタバレ&#10;セール情報" aria-describedby="mute-note">{{ user.mute_words }}</textarea>
+      <p class="muted small" id="mute-note">大文字・小文字、全角・半角の違いは区別しません。「あとで読む」に入れた記事と検索結果には表示します(検索結果では印が付きます)。{{ mute_max_words }} 語まで、1 語 {{ mute_max_len }} 文字まで。{% if user.mute_words %}<a href="{{ root }}/muted">ミュートで隠した記事を見る</a>{% endif %}</p>
+      <div class="row-btns"><button class="btn primary" type="submit">保存</button></div>
+    </form>
+  </section>
+
+  <section id="websearch" class="card">
+    <h2>Web で探すおすすめ</h2>
+    <p class="muted">興味プロファイルと最近の反応をもとに、購読していないサイトからも AI(Claude)が Web 検索でおすすめ記事を探し、トップページの「Web で見つけたおすすめ」に表示します。</p>
+    {% if not web.available %}
+    {# --- openai_compat --- #}
+    {% if settings.ai_provider == 'openai_compat' %}
+    <p class="muted small">この機能は使えません。Web 検索は Claude でだけ使えますが、AI 機能は OpenAI 互換 API で動かす設定になっています。</p>
+    {% else %}
+    <p class="flash error">この機能は使えません。Claude API キー(ANTHROPIC_API_KEY)が設定されていないか、AI が無効になっています{% if settings.web_search_daily_limit <= 0 %}(サーバーの検索回数の上限が 0 です){% endif %}。</p>
+    {% endif %}
+    {# --- /openai_compat --- #}
+    {% endif %}
+    <form method="post" action="{{ root }}/settings/web-search" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label class="check wrap">
+        <input type="checkbox" name="enabled" value="1" {{ 'checked' if user.web_search }} {{ '' if web.available else 'disabled' }}>
+        Web 検索でおすすめ記事を探す
+      </label>
+      <label class="engine">
+        <span>24 時間あたりの検索回数の上限</span>
+        <input type="number" name="daily" min="1" max="{{ settings.web_search_daily_limit }}" value="{{ web.limit }}" {{ '' if web.available else 'disabled' }} aria-describedby="ws-note">
+      </label>
+      <p class="muted small" id="ws-note">
+        検索はトップページを開いたときに裏で始まり、ページの表示は待たせません。前回の検索から {{ settings.web_search_interval_hours|round(1)|replace('.0', '') }} 時間たつまでは自動では検索しません(トップページの「今すぐ探す」で、上限の範囲内ならすぐに検索できます)。
+        1 回の検索で最大 {{ settings.web_search_per_run }} 回まで Web 検索します。上限はサーバー側で最大 {{ settings.web_search_daily_limit }} 回です。
+      </p>
+      <p class="muted small">費用: Claude API の Web 検索は 1,000 回あたり 10 ドル(1 回あたり 1 セント)で、これに検索結果を読むためのトークン料金が加わります。API キーの持ち主に請求されます。</p>
+      {% if web.available and user.web_search %}
+      <p class="muted small">直近 24 時間の検索: {{ web.used }} 回 / {{ web.limit }} 回{% if web.last %} · 前回 {{ web.last.started_at|ago }}({{ {'ok': '完了', 'error': '失敗', 'running': '検索中'}.get(web.last.status, web.last.status) }}{% if web.last.status == 'ok' %}、{{ web.last.found }} 件{% endif %}){% endif %}</p>
+      {% endif %}
+      <div class="row-btns"><button class="btn primary" type="submit" {{ '' if web.available else 'disabled' }}>保存</button></div>
+    </form>
+  </section>
+
+  {# --- share --- #}{% include "_share_settings.html" %}{# --- /share --- #}
+
+  {% if notify_on %}
+  <section id="notify" class="card">
+    <h2>要注意の脆弱性の通知</h2>
+    <p class="muted">購読しているフィードに、実際に悪用されている脆弱性や深刻度が「緊急」の脆弱性のニュースが届いたら、ntfy・Discord・Slack に知らせます。同じ CVE 番号のニュースは 1 回だけ知らせ、アプリで既読にした記事やミュート語を含む記事は知らせません。</p>
+    <form method="post" action="{{ root }}/settings/notify" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label class="engine">
+        <span>通知先</span>
+        <select name="service">
+          <option value="" {{ 'selected' if not user.notify_service }}>通知しない</option>
+          {% for key, label in notify_services.items() %}
+          <option value="{{ key }}" {{ 'selected' if user.notify_service == key }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        <span>URL{% if notify_mask %}<span class="muted small">(設定済み: {{ notify_mask }}。変えるときだけ入力)</span>{% endif %}</span>
+        <input name="url" type="url" autocomplete="off" spellcheck="false" placeholder="https://ntfy.sh/トピック名、Discord・Slack の Webhook の URL" aria-describedby="notify-url-note">
+      </label>
+      <details class="muted small" id="notify-url-note">
+        <summary>URL の作り方</summary>
+        ntfy: トピックの URL(例 https://ntfy.sh/トピック名)。ntfy.sh の公開サーバーでは、トピック名を知っている人は誰でも読めるので、推測されにくい長い名前にしてください。<br>
+        Discord: チャンネルの設定 → 連携サービス → ウェブフック で作った URL(https://discord.com/api/webhooks/…)。<br>
+        Slack: Incoming Webhook の URL(https://hooks.slack.com/services/…)。<br>
+        URL は秘密の値として扱い、この画面には一部だけを表示します。
+      </details>
+      <label>
+        <span>ntfy のアクセストークン(任意){% if user.notify_token %}<span class="muted small">(設定済み)</span>{% endif %}</span>
+        <input name="token" type="password" autocomplete="off" placeholder="tk_…(アクセス制限したトピックのとき)">
+      </label>
+      {% if user.notify_token %}
+      <label class="check wrap"><input type="checkbox" name="clear_token" value="1"> アクセストークンを消す</label>
+      {% endif %}
+      <fieldset class="choices">
+        <legend>知らせるもの</legend>
+        {% for key, label in notify_levels.items() %}
+        <label class="check"><input type="radio" name="level" value="{{ key }}" {{ 'checked' if (user.notify_level or 'critical') == key }}> {{ label }}</label>
+        {% endfor %}
+      </fieldset>
+      <p class="muted small">「悪用あり」は、記事に悪用されているとの記載があるもの{% if ai_enabled %}、AI がそう判断したもの{% endif %}、CISA の「悪用が確認された脆弱性」(KEV)の一覧に CVE 番号が載っているものです{% if kev_status.count %}(KEV の一覧 {{ kev_status.count }} 件、{{ kev_status.fetched_at|ago }}に取得){% endif %}。「緊急」は CVSS 9.0 以上か、記事に「緊急」「critical」などとあるものです。見出しの言葉で判定するため、関係のない記事が届いたり、届くべき記事が届かなかったりすることがあります。</p>
+      <p class="muted small">記事の取得のたびに、まだ知らせていないものを 1 通にまとめて送ります。24 時間に知らせるのは {{ settings.vuln_notify_daily_limit }} 件までです{% if user.notify_service %}(直近 24 時間 {{ notify_used }} 件){% endif %}。{% if not settings.base_url %}通知にアプリへのリンクを付けるには、管理者が NEWS_BASE_URL を設定します。{% endif %}</p>
+      {% if user.notify_service and user.notify_last_at %}
+      <p class="small {{ 'err' if user.notify_last_error else 'muted' }}">前回の送信 {{ user.notify_last_at|ago }}: {{ ('失敗(' ~ user.notify_last_error ~ ')') if user.notify_last_error else '成功' }}</p>
+      {% endif %}
+      <div class="row-btns"><button class="btn primary" type="submit">保存</button></div>
+    </form>
+    {% if user.notify_service %}
+    <form method="post" action="{{ root }}/settings/notify/test" class="inline-form">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <button class="btn ghost" type="submit">テスト送信</button>
+    </form>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section id="cleanup" class="card">
+    <h2>整理の候補 <span class="muted">{{ cleanup|length }} 件</span></h2>
+    <p class="muted">取得できない、長く更新がない、記事は多いのに読んでいない購読フィードを挙げます。必要なければ購読を解除してください。「残す」を選ぶと {{ cleanup_const.KEEP_DAYS }} 日間は候補に出しません。</p>
+    {% if not cleanup %}<p class="muted small">今は候補がありません。</p>{% endif %}
+    <ul class="sub-list cleanup-list">
+      {% for c in cleanup %}
+      <li>
+        <div class="sub-info">
+          <span class="pill {{ 'warn' if c.kind == 'stopped' else '' }}">{{ {'stopped': '取得できない', 'stale': '更新なし', 'unread': '読んでいない'}[c.kind] }}</span>
+          <div>
+            <div class="sub-title"><a href="{{ root }}/?feed={{ c.feed_id }}&view=all">{{ c.title }}</a>{% if c.folder %} <span class="muted small">{{ c.folder }}</span>{% endif %}</div>
+            <div class="small">{{ c.reason }}</div>
+            {% if c.detail %}<div class="muted small ellipsis">{{ c.detail }}</div>{% endif %}
+          </div>
+        </div>
+        <div class="row-btns">
+          <form method="post" action="{{ root }}/settings/subscriptions/{{ c.sub_id }}/delete" class="js-confirm" data-confirm="「{{ c.title }}」の購読を解除しますか?">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <input type="hidden" name="back" value="cleanup">
+            <button class="btn small danger" type="submit">購読を解除</button>
+          </form>
+          <form method="post" action="{{ root }}/settings/subscriptions/{{ c.sub_id }}/keep">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <button class="btn small ghost" type="submit">残す</button>
+          </form>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    <p class="muted small">「読んでいない」は、過去 {{ cleanup_window }} 日に {{ cleanup_const.MIN_ARTICLES }} 件以上の記事が届き、そのどれも開いていない(記事画面・元記事)、あとで読むにも興味ありにもしていないフィードです。スクロールや「すべて既読」で既読にしただけの記事は、読んだと数えません。{% if cleanup_ready %}記事を開いた記録は {{ cleanup_ready }} ごろに {{ cleanup_window }} 日分たまり、それから判定を始めます。{% endif %}</p>
+  </section>
+
+
+  <section id="subs" class="card">
+    <div class="section-head">
+      <h2>購読フィード <span class="muted">{{ sub_count }} 件</span></h2>
+      {% if sub_count %}<a class="btn ghost small" href="{{ root }}/settings/opml/export" download>OPML で書き出す</a>{% endif %}
+    </div>
+    <form method="post" action="{{ root }}/settings/subscriptions/add" class="add-feed js-busy" data-busy="探しています…">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input name="url" type="url" placeholder="フィードまたはサイトの URL(https://…)" required aria-label="フィードまたはサイトの URL">
+      <input name="folder" list="folder-names" placeholder="フォルダ" aria-label="フォルダ">
+      <datalist id="folder-names">{% for f in folder_names %}<option value="{{ f }}">{% endfor %}</datalist>
+      <button class="btn primary" type="submit">追加</button>
+    </form>
+
+    {% for folder, subs in grouped.items() %}
+    <details class="folder-block" {% if loop.index <= 2 %}open{% endif %}>
+      <summary><span>{{ folder or 'フォルダなし' }}</span> <span class="muted small">{{ subs|length }} 件</span>
+        {% set bad = subs|selectattr('status', 'in', ['error', 'dead'])|list %}
+        {% if bad %}<span class="pill warn">取得エラー {{ bad|length }}</span>{% endif %}
+      </summary>
+      <ul class="sub-list">
+        {% for s in subs %}
+        <li>
+          <div class="sub-info">
+            <span class="status-dot {{ s.status }}" title="{{ {'ok':'正常','error':'エラー','dead':'停止(取得できない状態が続いています)','new':'未取得','disabled':'無効'}[s.status] }}"></span>
+            <div>
+              <div class="sub-title"><a href="{{ root }}/?feed={{ s.feed_id }}&view=all">{{ s.title or s.url }}</a></div>
+              <div class="muted small ellipsis">{{ s.url }}</div>
+              {# --- pagefeed --- #}
+              {% if s.kind == 'page' %}<div class="muted small"><span class="pill">ページ監視</span>{% if s.rule_note %} {{ s.rule_note }}{% if s.rule_changed_at %}({{ s.rule_changed_at|ago }}){% endif %}{% endif %}</div>{% endif %}
+              {# --- /pagefeed --- #}
+              {% if s.status in ('error', 'dead') %}<div class="small err">{{ s.last_error }}</div>{% endif %}
+              {% if s.last_entry_at %}<div class="muted small">最新記事 {{ s.last_entry_at|ago }}</div>{% endif %}
+            </div>
+          </div>
+          <details class="sub-edit">
+            <summary class="small">編集</summary>
+            <form method="post" action="{{ root }}/settings/subscriptions/{{ s.id }}/update" class="stack small-form">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}">
+              <label>表示名<input name="title" value="{{ s.title }}"></label>
+              <label>フォルダ<input name="folder" value="{{ s.folder }}" list="folder-names"></label>
+              <button class="btn small" type="submit">保存</button>
+            </form>
+            <form method="post" action="{{ root }}/settings/subscriptions/{{ s.id }}/delete" class="js-confirm" data-confirm="「{{ s.title }}」の購読を解除しますか?">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}">
+              <button class="btn small danger" type="submit">購読解除</button>
+            </form>
+          </details>
+        </li>
+        {% endfor %}
+      </ul>
+    </details>
+    {% endfor %}
+  </section>
+
+  {# --- twofa --- #}
+  <section id="twofa" class="card">
+    <h2>2 段階認証 {% if user.totp_enabled and user.totp_secret %}<span class="pill ok">有効</span>{% else %}<span class="pill">無効</span>{% endif %}</h2>
+    <p class="muted">ログインのとき、パスワードに加えてスマートフォンの認証アプリのコードを求めます。</p>
+    <p><a class="btn ghost" href="{{ root }}/settings/2fa">{{ '2 段階認証の管理' if user.totp_enabled and user.totp_secret else '2 段階認証を設定する' }}</a></p>
+  </section>
+  {# --- /twofa --- #}
+
+  {# --- passkey --- #}
+  <section id="passkeys" class="card">
+    <h2>パスキー {% if passkey_count %}<span class="pill ok">{{ passkey_count }} 個</span>{% endif %}</h2>
+    <p class="muted">指紋・顔認証・PIN で、ユーザー名もパスワードも入力せずにログインできます。</p>
+    <p><a class="btn ghost" href="{{ root }}/settings/passkeys">{{ 'パスキーの管理' if passkey_count else 'パスキーを設定する' }}</a></p>
+  </section>
+  {# --- /passkey --- #}
+
+  {# --- mcp --- #}
+  {% if settings.mcp_enabled %}
+  <section id="mcp" class="card">
+    <h2>AI アプリから使う(MCP) {% if mcp_count %}<span class="pill ok">接続 {{ mcp_count }} 個</span>{% endif %}</h2>
+    <p class="muted">Claude Code・Claude Desktop などの AI アプリから、記事の検索や本文の取得ができるようにします。</p>
+    <p><a class="btn ghost" href="{{ root }}/settings/mcp">{{ "トークン・接続の管理" if mcp_count else "接続の準備をする" }}</a></p>
+  </section>
+  {% endif %}
+  {# --- /mcp --- #}
+
+  <section id="opml" class="card">
+    <h2>OPML の取り込み・書き出し</h2>
+    <h3 class="sub-head">取り込み</h3>
+    <p class="muted">Feedly などから書き出した OPML ファイルを取り込めます。登録済みのフィードと、ファイル内で重複しているフィードは 1 件にまとめます。</p>
+    <form method="post" action="{{ root }}/settings/opml/import" enctype="multipart/form-data" class="add-feed">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input type="file" name="file" accept=".opml,.xml,text/xml,application/xml" required>
+      <button class="btn primary" type="submit">取り込む</button>
+    </form>
+    <h3 class="sub-head">書き出し(エクスポート)</h3>
+    {% if sub_count %}
+    <p class="muted">購読中の {{ sub_count }} 件のフィードを、フォルダ構成つきの OPML ファイルとしてダウンロードします。Feedly や Inoreader など、ほかの RSS リーダーにそのまま取り込めます。</p>
+    <p><a class="btn ghost" href="{{ root }}/settings/opml/export" download>OPML を書き出す</a></p>
+    {% else %}
+    <p class="muted">購読しているフィードがまだないので、書き出すものがありません。</p>
+    {% endif %}
+  </section>
+  <p class="muted small center app-version">kiji v{{ kiji_build.version }}</p>
+</main>
+{% endblock %}

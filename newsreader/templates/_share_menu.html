@@ -1,0 +1,36 @@
+{# --- share --- 記事の共有メニュー(reader.html から読み込む。a: 記事、user: 利用者) #}
+{% set share_items = share_links(a, user) %}
+{% if share_items %}
+{% set share_dests = share_destinations(user) %}
+<details class="share-menu js-share" data-id="{{ a.id }}">
+  <summary class="btn small" aria-label="この記事を共有">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg>共有
+  </summary>
+  <div class="share-pop" role="group" aria-label="共有">
+    <div class="share-head">
+      <span>共有</span>
+      <button type="button" class="share-close js-share-close" aria-label="閉じる">×</button>
+    </div>
+    <div class="share-list">
+      {% for s in share_items %}
+      <a class="share-item" href="{{ s.href }}" target="_blank" rel="noopener noreferrer">{{ s.label }}</a>
+      {% endfor %}
+      <button type="button" class="share-item js-share-copy" data-url="{{ a.url|http_url }}">リンクをコピー</button>
+      <button type="button" class="share-item js-share-native" data-url="{{ a.url|http_url }}" data-title="{{ a.title }}" hidden>その他のアプリ</button>
+    </div>
+    {% if share_dests %}
+    <form class="share-hook js-share-hook">
+      <label>Discord・Slack に送る
+        <select name="destination">
+          {% for d in share_dests %}<option value="{{ d.id }}">{{ d.kind_label }}: {{ d.name }}</option>{% endfor %}
+        </select>
+      </label>
+      <textarea name="comment" rows="2" maxlength="500" placeholder="ひとこと(任意・500 文字まで)" aria-label="ひとこと"></textarea>
+      <button type="submit" class="btn small primary">送信</button>
+    </form>
+    {% endif %}
+    <p class="share-status muted small js-share-status" aria-live="polite"></p>
+    <a class="muted small share-settings" href="{{ root }}/settings#share">共有の設定{% if not share_dests %}(Discord・Slack・Mastodon){% endif %}</a>
+  </div>
+</details>
+{% endif %}

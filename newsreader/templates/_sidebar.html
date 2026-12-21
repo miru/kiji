@@ -1,0 +1,44 @@
+<aside class="sidebar" id="sidebar">
+  <nav class="side-nav">
+    <a href="{{ root }}/" class="{{ 'active' if path == '/' and folder is none and not feed and view == 'unread' }}">
+      <svg viewBox="0 0 24 24"><path d="M12 3l2.4 5.6 6.1.5-4.6 4 1.4 6L12 16l-5.3 3.1 1.4-6-4.6-4 6.1-.5z"/></svg>
+      おすすめと未読
+    </a>
+    <a href="{{ root }}/?view=all" class="{{ 'active' if view == 'all' and folder is none and not feed }}">
+      <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+      すべての記事
+    </a>
+    <a href="{{ root }}/?view=later" data-later class="{{ 'active' if view in ('later', 'later_done') }}">
+      <svg viewBox="0 0 24 24"><path d="M6.5 4h11v16l-5.5-3.8L6.5 20z"/></svg>
+      <span class="fname">あとで読む</span>
+      {% if later_nav %}<span class="count">{{ later_nav }}</span>{% endif %}
+    </a>
+    {# --- digest --- #}
+    <a href="{{ root }}/digest" class="{{ 'active' if path == '/digest' }}">
+      <svg viewBox="0 0 24 24"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></svg>
+      未読ダイジェスト
+    </a>
+    {# --- read-history --- #}
+    <a href="{{ root }}/?view=history" class="{{ 'active' if view in ('history', 'history_opened') }}">
+      <svg viewBox="0 0 24 24"><path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4M12 7.5V12l3 2"/></svg>
+      最近読んだ
+    </a>
+  </nav>
+  <div class="side-head">フォルダ</div>
+  <nav class="side-folders">
+    {# 脆弱性まとめは、フォルダと同じ並びに置く(どのフォルダにも属さない、まとめ用の項目) #}
+    {% if vuln_nav is defined and vuln_nav is not none %}
+    <a href="{{ root }}/vuln" data-vuln class="vuln-folder {{ 'active' if path == '/vuln' }}">
+      <svg viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 10-4-1.7-7-5.5-7-10V6z"/><path d="M12 8v5M12 16.5v.01"/></svg>
+      <span class="fname">脆弱性まとめ</span>
+      {% if vuln_nav %}<span class="count">{{ vuln_nav }}</span>{% endif %}
+    </a>
+    {% endif %}
+    {% for f in folders %}
+    <a href="{{ root }}/?folder={{ f.folder|urlencode }}" class="{{ 'active' if folder == f.folder }}" data-folder="{{ f.folder }}">
+      <span class="fname">{{ f.folder or 'フォルダなし' }}</span>
+      {% if f.unread %}<span class="count">{{ f.unread }}</span>{% endif %}
+    </a>
+    {% endfor %}
+  </nav>
+</aside>
