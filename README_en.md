@@ -403,3 +403,7 @@ python -m pytest
 NEWS_DATA_DIR=./data python -m newsreader create-user admin --admin
 NEWS_DATA_DIR=./data python -m newsreader serve --port 8000   # http://127.0.0.1:8000 (--host / --port take precedence over NEWS_HOST / NEWS_PORT)
 ```
+
+## License
+
+kiji is licensed under the [Apache License 2.0](LICENSE).

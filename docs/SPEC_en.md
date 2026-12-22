@@ -66,6 +66,7 @@ It is meant for use by a small group (such as family or acquaintances), with acc
 | `AGENTS.md` | Development rules specific to this repository (authoritative) |
 | `AGENTS-miru.md` | Development rules shared by all projects |
 | `CLAUDE.md` | Makes Claude Code load `AGENTS.md` |
+| `LICENSE` | The text of the license (Apache License 2.0) |
 
 ### Modules in newsreader/
 
@@ -1301,13 +1302,14 @@ python -m pytest
 | `test_mcp.py` | MCP tokens (issuing, revoking, expiry, disabled users), invalid tokens and rate limits, submissions from other sites and the disabled state, version negotiation and header checks for both generations, tools and isolation between users, write permission, muted words, digests, the settings screen and re-authentication, deleting expired tokens, subpaths |
 | `test_oauth.py` | OAuth metadata and 401, checking authorization requests (disallowed clients, redirect URIs, PKCE, scopes, resource), approving and denying with re-authentication (including two-factor), issuing, refreshing, reuse detection, and expiry of tokens, isolation between users, Claude Code loopback, the connection limit and revoking, deleting expired records, the public entrance (allowed paths, dropping cookies, not counting per source, subpaths) |
 | `test_mcp_interop.py` | Against a running server: the bridge script (both generations, HTTP errors, not following redirects or using proxies) and the official MCP SDK's HTTP and stdio clients (if installed) connect |
-| `test_docs.py` | That all checks in `tools/check_docs.py` pass (number of headings in the Japanese and English documents, broken links, documented environment variables, the changelog version number) |
+| `test_docs.py` | That all checks in `tools/check_docs.py` pass (number of headings in the Japanese and English documents, broken links, documented environment variables, the changelog version number, the license) |
 
 ### Document consistency check
 
 - Run it with `python tools/check_docs.py` (it checks that the Japanese and English READMEs and specifications have the same number of headings, broken links, missing environment variables in the documents, and the changelog version number)
 - What it checks:
   - That `README.md`, `README_ja.md`, `README_en.md`, `docs/SPEC_ja.md`, `docs/SPEC_en.md`, `changelog.md`, `AGENTS.md`, `AGENTS-miru.md`, and `CLAUDE.md` exist
+  - That `LICENSE` exists and is the text of the Apache License 2.0
   - That the Japanese and English versions (README and specification) have the same sequence of heading levels, the same number of tables, and the same number of code blocks
   - That the target files of relative links in the documents, and the headings targeted by links starting with `#`, exist
   - That the environment variables appearing in the code under `newsreader/` and in `deploy/kiji.env.example` (`NEWS_*` and `*_API_KEY`) are listed in both the Japanese and English specifications

@@ -35,6 +35,10 @@ REQUIRED = [
     "AGENTS-miru.md",
     "CLAUDE.md",
 ]
+LICENSE_FILE = "LICENSE"
+# Apache License 2.0 の本文(https://www.apache.org/licenses/LICENSE-2.0.txt)にある行
+LICENSE_MARKERS = ("Apache License", "Version 2.0, January 2004",
+                   "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION")
 PAIRS = [("README_ja.md", "README_en.md"), ("docs/SPEC_ja.md", "docs/SPEC_en.md")]
 SPECS = ["docs/SPEC_ja.md", "docs/SPEC_en.md"]
 ENV_SOURCES = ["newsreader", "deploy/kiji.env.example"]
@@ -119,6 +123,16 @@ def check_required(problems: list[str]) -> None:
     for rel in REQUIRED:
         if not (ROOT / rel).is_file():
             problems.append(f"{rel}: ファイルがありません")
+
+
+def check_license(problems: list[str]) -> None:
+    path = ROOT / LICENSE_FILE
+    if not path.is_file():
+        problems.append(f"{LICENSE_FILE}: ファイルがありません")
+        return
+    text = path.read_text(encoding="utf-8")
+    if not all(m in text for m in LICENSE_MARKERS):
+        problems.append(f"{LICENSE_FILE}: Apache License 2.0 の本文ではありません")
 
 
 def check_pairs(problems: list[str]) -> None:
@@ -283,6 +297,7 @@ def check_deny(words: list[str], problems: list[str]) -> None:
 def run(deny: list[str] | None = None) -> list[str]:
     problems: list[str] = []
     check_required(problems)
+    check_license(problems)
     check_pairs(problems)
     check_links(problems)
     check_env(problems)

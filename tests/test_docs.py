@@ -83,3 +83,20 @@ def test_env_example_parses_the_same_in_bash(tmp_path):
         val = val.strip()
         last[n] = val[1:-1] if len(val) >= 2 and val[0] == val[-1] == '"' else val
     assert got == last
+
+
+def test_repository_has_apache_license():
+    problems: list[str] = []
+    check_docs.check_license(problems)
+    assert problems == []
+
+
+def test_license_check_reports_missing_or_other_license(tmp_path, monkeypatch):
+    monkeypatch.setattr(check_docs, "ROOT", tmp_path)
+    problems: list[str] = []
+    check_docs.check_license(problems)
+    assert problems == ["LICENSE: ファイルがありません"]
+    (tmp_path / "LICENSE").write_text("MIT License\n", encoding="utf-8")
+    problems = []
+    check_docs.check_license(problems)
+    assert problems == ["LICENSE: Apache License 2.0 の本文ではありません"]

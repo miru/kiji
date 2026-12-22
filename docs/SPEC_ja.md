@@ -66,6 +66,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `AGENTS.md` | 開発の決まり(このリポジトリに固有のもの。正本) |
 | `AGENTS-miru.md` | 開発の決まり(全プロジェクト共通のもの) |
 | `CLAUDE.md` | Claude Code に `AGENTS.md` を読み込ませる |
+| `LICENSE` | ライセンス(Apache License 2.0)の本文 |
 
 ### newsreader/ のモジュール
 
@@ -1301,13 +1302,14 @@ python -m pytest
 | `test_mcp.py` | MCP のトークン(発行・失効・期限・無効な利用者)、誤ったトークンと回数の制限、別のサイトからの送信と無効のとき、両方の世代の版の取り決めとヘッダーの照合、ツールと利用者間の分離、書き込みの許可、ミュート、ダイジェスト、設定画面と本人確認、期限切れの削除、サブパス |
 | `test_oauth.py` | OAuth のメタデータと 401、許可の要求の確認(許可していないクライアント、戻り先、PKCE、スコープ、resource)、許可・拒否と本人確認(2 段階認証を含む)、トークンの発行・更新・使い回しの検出・期限、利用者間の分離、Claude Code のループバック、接続の上限と取り消し、期限切れの削除、公開の受け口(通すパス、Cookie を捨てる、送信元ごとに数えない、サブパス) |
 | `test_mcp_interop.py` | 実際に起動したサーバーに対して、中継スクリプト(両方の世代、HTTP の誤り、リダイレクトとプロキシを使わないこと)と、公式の MCP SDK(入っていれば)の HTTP と stdio のクライアントがつながること |
-| `test_docs.py` | `tools/check_docs.py` の確認(日英の文書の見出しの数、リンク切れ、環境変数の記載、changelog の版番号)がすべて通ること |
+| `test_docs.py` | `tools/check_docs.py` の確認(日英の文書の見出しの数、リンク切れ、環境変数の記載、changelog の版番号、ライセンス)がすべて通ること |
 
 ### 文書の整合チェック
 
 - `python tools/check_docs.py` で実行します(README・仕様書の日英の見出し数の一致、リンク切れ、環境変数の記載漏れ、changelog の版番号を確かめる)
 - 確かめる内容:
   - `README.md`・`README_ja.md`・`README_en.md`・`docs/SPEC_ja.md`・`docs/SPEC_en.md`・`changelog.md`・`AGENTS.md`・`AGENTS-miru.md`・`CLAUDE.md` があること
+  - `LICENSE` があり、Apache License 2.0 の本文であること
   - 日本語版と英語版(README・仕様書)で、見出しの階層の並び・表の数・コードブロックの数が同じこと
   - 文書の中の相対リンクの行き先のファイルと、`#` で始まる見出しへのリンクがあること
   - `newsreader/` のコードと `deploy/kiji.env.example` に出てくる環境変数(`NEWS_*` と `*_API_KEY`)が、仕様書の日英両方に載っていること
