@@ -10,3 +10,4 @@ A self-hosted news reader (RSS/Atom) that uses AI to pick articles you are likel
 
 - 変更の記録 / Changelog: [changelog.md](changelog.md)
 - 開発の決まり / Development rules: [AGENTS.md](AGENTS.md)
+- ライセンス / License: [Apache License 2.0](LICENSE)
