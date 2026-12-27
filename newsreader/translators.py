@@ -4,7 +4,7 @@ Claude は既存の anthropic SDK を使い、ほかは HTTP API を直接呼ぶ
 - 大規模言語モデル(Claude・OpenAI・Gemini・OpenAI 互換 API): 指示文と JSON スキーマで見出し・本文を訳させる。
   OpenAI 互換は openai_compat.py(Ollama などの Chat Completions API)を使う。
 - 機械翻訳(DeepL・Google 翻訳): 見出しはテキストとして、本文は HTML のタグを保ったまま訳す。
-API キーは環境変数(/etc/kiji/kiji.env)から読み、ログやエラー表示には出さない。
+API キーは利用者ごとに登録したもの(settings は aikeys.for_user の結果)を使い、ログやエラー表示には出さない。
 """
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ class TranslateError(Exception):
 
 def configured(settings: Settings, name: str) -> bool:
     if name == "claude":
-        # NEWS_AI_ENABLED(既定は Claude API キーの有無)。AI 機能を OpenAI 互換 API で動かしているときは
+        # Claude の API キーがあり、AI が有効なとき。AI 機能を OpenAI 互換 API で動かしているときは
         # recommend._create が Claude に送らないので、Claude では訳せない
         return bool(settings.ai_enabled) and not openai_compat.active(settings)
     if name == "deepl":
@@ -72,8 +72,9 @@ def http_client() -> httpx.Client:
     return httpx.Client(timeout=httpx.Timeout(300.0, connect=15.0))
 
 
-def _post(what: str, url: str, *, headers: dict | None = None, body: dict | None = None,
+def _post(service: str, url: str, *, headers: dict | None = None, body: dict | None = None,
           params: dict | None = None) -> dict:
+    what = LABELS[service]
     try:
         with http_client() as c:
             r = c.post(url, headers=headers, json=body, params=params)
@@ -81,9 +82,11 @@ def _post(what: str, url: str, *, headers: dict | None = None, body: dict | None
         log.warning("%s request failed: %s", what, type(e).__name__)
         raise TranslateError(f"{what} に接続できませんでした。") from None
     if r.status_code >= 400:
-        log.warning("%s HTTP %s: %s", what, r.status_code, r.text[:300])
+        # キーが原因のときの本文は、送ったキー(の一部)を含むことがあるので、ログに出さない
+        bad_key = usage.key_error(service, r.status_code, r.text[:2000])
+        log.warning("%s HTTP %s: %s", what, r.status_code, "(API キーのエラー)" if bad_key else r.text[:300])
         hint = ""
-        if r.status_code in (401, 403):
+        if bad_key and r.status_code in (400, 401, 403):
             hint = "(API キーを確認してください)"
         elif r.status_code == 456 or r.status_code == 429:
             hint = "(利用上限に達したか、混み合っています)"
@@ -100,7 +103,7 @@ def llm_json(provider: str, settings: Settings, system: str, user_text: str, sch
              long: bool = False, client=None) -> dict | None:
     """指示文と入力を渡し、スキーマに沿った JSON を返す。拒否・打ち切り・解析失敗は None。"""
     if provider == "claude":
-        client = client or recommend._client()
+        client = client or recommend._client(settings)
         sys_blocks = [{"type": "text", "text": system}]
         resp = _claude_stream(client, settings, sys_blocks, user_text, schema) if long else \
             recommend._create(client, settings, sys_blocks, user_text, schema, "low")
@@ -132,7 +135,7 @@ def _claude_stream(client, settings: Settings, system: list, user_text: str, sch
         ctx = client.beta.messages.stream(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
     else:
         ctx = client.messages.stream(**kwargs)
-    with ctx as stream:
+    with usage.claude_key_errors(), ctx as stream:
         resp = stream.get_final_message()
     usage.claude(resp, settings.anthropic_model)
     return resp
@@ -151,7 +154,7 @@ def _parse_json(what: str, text: str | None) -> dict | None:
 def _openai(settings: Settings, system: str, user_text: str, schema: dict, name: str, long: bool) -> dict | None:
     """OpenAI Responses API(構造化出力)。"""
     data = _post(
-        "OpenAI", "https://api.openai.com/v1/responses",
+        "openai", "https://api.openai.com/v1/responses",
         headers={"Authorization": f"Bearer {settings.openai_api_key}"},
         body={
             "model": settings.openai_model,
@@ -196,7 +199,7 @@ def _strip_additional_properties(schema):
 def _gemini(settings: Settings, system: str, user_text: str, schema: dict) -> dict | None:
     """Gemini API の generateContent(構造化出力)。"""
     data = _post(
-        "Gemini",
+        "gemini",
         f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
         headers={"x-goog-api-key": settings.gemini_api_key},
         body={
@@ -237,7 +240,7 @@ def mt_translate(provider: str, settings: Settings, texts: list[str], is_html: b
             body = {"text": batch, "target_lang": "JA"}
             if is_html:
                 body["tag_handling"] = "html"
-            data = _post("DeepL", f"{base}/v2/translate", headers={"Authorization": f"DeepL-Auth-Key {key}"}, body=body)
+            data = _post("deepl", f"{base}/v2/translate", headers={"Authorization": f"DeepL-Auth-Key {key}"}, body=body)
             usage.chars("deepl", batch)
             got = [t.get("text", "") for t in data.get("translations", [])]
             if len(got) != len(batch):
@@ -247,7 +250,7 @@ def mt_translate(provider: str, settings: Settings, texts: list[str], is_html: b
     if provider == "google":
         for batch in _batches(texts, _GOOGLE_MAX_BYTES, _GOOGLE_MAX_SEGMENTS):
             data = _post(
-                "Google 翻訳", "https://translation.googleapis.com/language/translate/v2",
+                "google", "https://translation.googleapis.com/language/translate/v2",
                 # API キーはヘッダーで送る(クエリに付けると、httpx のログやプロキシの記録に URL ごと残る)
                 headers={"X-Goog-Api-Key": settings.google_translate_api_key},
                 body={"q": batch, "target": "ja", "format": "html" if is_html else "text"},

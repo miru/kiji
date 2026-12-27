@@ -6,13 +6,13 @@ from urllib.parse import urlencode
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from . import auth, digest, history
+from . import aikeys, auth, digest, history
 from .db import now_iso
 
 MESSAGES = {
     "running": "作成中のダイジェストがあります。終わるまでお待ちください。",
     "limit": "AI でまとめるダイジェストは 24 時間に {limit} 回までです。AI なしで作るか、しばらくしてからお試しください。",
-    "unavailable": "AI でまとめる機能は使えません(AI が無効か、上限が 0 です)。AI なしで作れます。",
+    "unavailable": "AI でまとめる機能は使えません(AI の API キーが未登録か、AI が無効です)。AI なしで作れます。",
     "empty": "この期間・フォルダに未読の記事はありません。期間を長くするか、フォルダを変えてお試しください。",
 }
 
@@ -54,7 +54,7 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, render, fo
         return render(
             request, "digest.html", user, data=data, d=d, newer=newer,  # お知らせ(msg)は render が署名を確かめて出す
             form_folder=folder, form_hours=form_hours, periods=digest.PERIODS, folder_names=user_folders(uid),
-            ai_available=digest.ai_available(settings), ai_used=used, ai_limit=settings.digest_daily_limit,
+            ai_available=digest.ai_available(aikeys.for_user(db, settings, uid)), ai_used=used, ai_limit=settings.digest_daily_limit,
             ai_remaining=max(0, settings.digest_daily_limit - used), max_articles=settings.digest_max_articles,
             history_list=digest.history_list(db, uid), running=bool(d and d["status"] == "running"),
             vuln_count=vuln_unread(uid) if user["vuln_digest"] else 0,
@@ -70,7 +70,8 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, render, fo
         if not ok:
             return RedirectResponse(auth.flash_url(user["csrf"], "/digest", msg="フォルダが見つかりません。"),
                                     status_code=303)
-        state, digest_id = digest.start(db, settings, user, folder, hours, ai == "1")
+        state, digest_id = digest.start(db, aikeys.for_user(db, settings, user["id"]), user, folder, hours,
+                                        ai == "1")
         if state in ("started", "running") and digest_id:
             params = {"id": str(digest_id)}
             if state == "running":

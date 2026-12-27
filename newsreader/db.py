@@ -125,6 +125,18 @@ CREATE TABLE IF NOT EXISTS passkey_used_challenges (
 );
 -- --- /passkey ---
 
+-- 利用者ごとの AI・翻訳サービスの API キー(aikeys.py)。sealed は暗号化した値で、鍵はデータベースには入れない
+CREATE TABLE IF NOT EXISTS user_ai_keys (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    service TEXT NOT NULL,                   -- claude / openai_compat / deepl / google / openai / gemini
+    sealed TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_error TEXT,                         -- サービスがこのキーを受け付けなかったときの説明(使えたら NULL に戻す)
+    last_error_at TEXT,
+    PRIMARY KEY (user_id, service)
+);
+
 CREATE TABLE IF NOT EXISTS login_failures (
     username TEXT PRIMARY KEY,
     count INTEGER NOT NULL DEFAULT 0,
@@ -593,6 +605,11 @@ _ADDED_COLUMNS = [
     ("articles", "thumb_state", "TEXT"),   # ok / none(画像が無い)/ failed(取れなかった)/ NULL(未確認)
     ("articles", "thumb_key", "TEXT"),     # 保存した画像のキー(元の画像の URL の SHA-256)
     ("articles", "thumb_at", "TEXT"),
+    # --- aikeys --- 利用者ごとの API キー(aikeys.py)
+    ("users", "ai_provider", "TEXT NOT NULL DEFAULT ''"),         # AI 機能に使うサービス(空は自動)
+    ("users", "translate_provider", "TEXT NOT NULL DEFAULT ''"),  # 翻訳エンジン(空は自動)
+    ("articles", "title_ja_by", "INTEGER"),  # 見出しの翻訳に API キーを使った利用者(24 時間の上限の計算に使う)
+    ("articles", "vuln_ai_by", "INTEGER"),   # 脆弱性の AI の補足に API キーを使った利用者(同上)
 ]
 
 
@@ -601,6 +618,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
         if column not in cols:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            if (table, column) == ("users", "translate_provider"):
+                # 以前の版で管理者が選んだ全員共通の翻訳エンジンを、それぞれの利用者の選択として引き継ぐ
+                conn.execute("UPDATE users SET translate_provider = COALESCE("
+                             "(SELECT value FROM app_settings WHERE key = 'translate_provider'), '')")
     # 後から足した列を使う索引
     conn.execute("CREATE INDEX IF NOT EXISTS idx_articles_vuln ON articles(vuln, published_at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_user_articles_later ON user_articles(user_id, starred, starred_at)")

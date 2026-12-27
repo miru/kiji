@@ -284,16 +284,28 @@ AI_SCHEMA = {
 _FALLBACK_MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1")
 
 
-def _client():
+class NoApiKey(Exception):
+    """使う利用者の Claude の API キーが登録されていない。"""
+
+
+def _client(settings: Settings):
+    """settings(aikeys.for_user の結果)のキーで Claude を呼ぶクライアント。OpenAI 互換で動かすときは使わないので None。
+
+    キーが無いときに引数なしで作ると、SDK が環境変数やサーバーのプロファイルのキーを探して使ってしまうので、例外にする。
+    """
+    if openai_compat.active(settings):
+        return None
+    if not settings.anthropic_api_key:
+        raise NoApiKey("Claude の API キーが登録されていません")
     import anthropic
-    return anthropic.Anthropic()
+    return anthropic.Anthropic(api_key=settings.anthropic_api_key)
 
 
 def _create(client, settings: Settings, system: list, user_text: str, schema: dict, effort: str,
             timeout: float | None = None):
     """timeout(秒)を渡すと、この呼び出しだけ応答を待つ時間をそれ以下にする(処理全体に上限がある呼び出し元向け)。"""
     # --- openai_compat ---
-    # NEWS_AI_PROVIDER=openai_compat なら OpenAI 互換 API に送る(client は使わない)。応答は Claude と同じ形で返る
+    # AI のサービスが OpenAI 互換ならそちらに送る(client は使わない)。応答は Claude と同じ形で返る
     if openai_compat.active(settings):
         return openai_compat.create(settings, system, user_text, schema, effort, timeout=timeout)
     # --- /openai_compat ---
@@ -307,12 +319,13 @@ def _create(client, settings: Settings, system: list, user_text: str, schema: di
         messages=[{"role": "user", "content": user_text}],
         output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
     )
-    if settings.anthropic_model in _FALLBACK_MODELS:
-        resp = client.beta.messages.create(
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
-        )
-    else:
-        resp = client.messages.create(**kwargs)
+    with usage.claude_key_errors():
+        if settings.anthropic_model in _FALLBACK_MODELS:
+            resp = client.beta.messages.create(
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
+            )
+        else:
+            resp = client.messages.create(**kwargs)
     usage.claude(resp, settings.anthropic_model)
     return resp
 
@@ -461,7 +474,7 @@ def ai_score_articles(db: Database, user_id: int, profile: str, candidates, sett
                   key=lambda c: -c["id"])[:budget]
     if not todo:
         return 0
-    client = client or _client()
+    client = client or _client(settings)
     system = [
         {"type": "text", "text": AI_SYSTEM},
         {"type": "text", "text": _user_context(db, user_id, profile), "cache_control": {"type": "ephemeral"}},
@@ -562,7 +575,7 @@ PROFILE_SYSTEM = """あなたは個人向けニュースリーダーの設定を
 
 @usage.tracked("profile")
 def ai_refine_profile(db: Database, user_id: int, profile: str, settings: Settings, client=None) -> str | None:
-    client = client or _client()
+    client = client or _client(settings)
     resp = _create(
         client, settings, [{"type": "text", "text": PROFILE_SYSTEM}],
         _user_context(db, user_id, profile), PROFILE_SCHEMA, "medium",
@@ -614,10 +627,11 @@ def rescore_user(db: Database, user_id: int, settings: Settings, use_ai: bool | 
 
 
 def rescore_all(db: Database, settings: Settings) -> list[dict]:
+    from . import aikeys
     out = []
-    for u in db.query("SELECT id FROM users WHERE is_active = 1"):
+    for uid, mine in aikeys.each_user(db, settings):  # それぞれ本人の API キーで判定する
         try:
-            out.append({"user_id": u["id"], **rescore_user(db, u["id"], settings)})
+            out.append({"user_id": uid, **rescore_user(db, uid, mine)})
         except Exception:
-            log.exception("rescore failed for user %s", u["id"])
+            log.exception("rescore failed for user %s", uid)
     return out

@@ -346,10 +346,10 @@ def _run(db: Database, settings: Settings, digest_id: int, client, max_articles:
                (len(groups), count, digest_id))
     use_ai = bool(d["use_ai"]) and ai_available(settings) and bool(groups)
     client_error = None
-    if use_ai and client is None and settings.ai_provider == "claude":
+    if use_ai and client is None:
         from . import recommend
         try:
-            client = recommend._client()
+            client = recommend._client(settings)
         except Exception as e:  # API キーが無いなど。AI なしのまとめにする
             log.warning("digest AI client failed: %s", e)
             use_ai, client_error = False, "AI を呼び出せなかったため、見出しで並べています。"

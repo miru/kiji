@@ -17,7 +17,7 @@ from newsreader.app import create_app
 from newsreader.config import load_settings
 from newsreader.db import now_iso
 
-from .conftest import make_user
+from .conftest import give_key, make_user
 from .test_flow import _foreign_setup, _login
 
 
@@ -87,13 +87,15 @@ def _load(monkeypatch, tmp_path, **env):
 
 def test_config_defaults_and_validation(monkeypatch, tmp_path):
     s = _load(monkeypatch, tmp_path)
-    assert (s.ai_provider, s.ai_enabled, s.openai_compat_json, s.openai_compat_timeout) == ("claude", False, "schema", 300.0)
-    s = _load(monkeypatch, tmp_path, ANTHROPIC_API_KEY="k")
-    assert (s.ai_provider, s.ai_enabled, s.has_anthropic_key) == ("claude", True, True)
+    assert (s.ai_provider, s.ai_enabled, s.openai_compat_json, s.openai_compat_timeout) == ("claude", True, "schema", 300.0)
+    s = _load(monkeypatch, tmp_path, ANTHROPIC_API_KEY="k")  # 全体のキーは読まない(利用者ごとに登録する)
+    assert (s.ai_provider, s.ai_enabled, s.has_anthropic_key) == ("claude", True, False)
+    assert not _load(monkeypatch, tmp_path, NEWS_AI_ENABLED="false").ai_enabled
     s = _load(monkeypatch, tmp_path, NEWS_OPENAI_COMPAT_BASE_URL="http://127.0.0.1:11434/v1/",
               NEWS_OPENAI_COMPAT_MODEL="qwen3")
-    assert (s.ai_provider, s.ai_enabled, s.openai_compat_base_url) == ("openai_compat", True, "http://127.0.0.1:11434/v1")
-    # キーがあれば既定は Claude。明示すれば OpenAI 互換
+    assert (s.ai_enabled, s.openai_compat_base_url) == (True, "http://127.0.0.1:11434/v1")
+    # 選ばれていないときは、利用者に Claude のキーがあれば Claude、無ければ OpenAI 互換(aikeys.for_user。
+    # tests/test_ai_keys.py の test_provider_choice_and_fallback)。明示すれば OpenAI 互換
     s = _load(monkeypatch, tmp_path, ANTHROPIC_API_KEY="k", NEWS_OPENAI_COMPAT_BASE_URL="http://h/v1",
               NEWS_OPENAI_COMPAT_MODEL="m")
     assert s.ai_provider == "claude"
@@ -102,7 +104,7 @@ def test_config_defaults_and_validation(monkeypatch, tmp_path):
     assert s.ai_provider == "openai_compat" and s.ai_enabled
     # モデルが無ければ使わない
     s = _load(monkeypatch, tmp_path, NEWS_OPENAI_COMPAT_BASE_URL="http://h/v1")
-    assert (s.ai_provider, s.ai_enabled) == ("claude", False)
+    assert s.ai_provider == "claude" and not openai_compat.configured(s)
     # http(s) だけ。利用者情報・クエリ・フラグメント・不正なポートは拒否
     for bad in ("ftp://h/v1", "http://user:pw@h/v1", "http://h/v1?x=1", "http://h/v1#f", "javascript:alert(1)",
                 "http://h:99999/v1", "h/v1", "http:///v1"):
@@ -111,7 +113,7 @@ def test_config_defaults_and_validation(monkeypatch, tmp_path):
     s = _load(monkeypatch, tmp_path, NEWS_OPENAI_COMPAT_BASE_URL="https://openrouter.ai/api/v1",
               NEWS_OPENAI_COMPAT_MODEL="m", NEWS_OPENAI_COMPAT_JSON="bogus", NEWS_OPENAI_COMPAT_TIMEOUT="abc",
               NEWS_OPENAI_COMPAT_PRICE_IN="0.5", NEWS_OPENAI_COMPAT_PRICE_OUT="nan", NEWS_AI_PROVIDER="gpt")
-    assert (s.ai_provider, s.openai_compat_json, s.openai_compat_timeout) == ("openai_compat", "schema", 300.0)
+    assert (s.ai_provider, s.openai_compat_json, s.openai_compat_timeout) == ("claude", "schema", 300.0)
     assert (s.openai_compat_price_in, s.openai_compat_price_out) == (0.5, None)
 
 
@@ -680,7 +682,7 @@ def test_translation_provider(db, settings, monkeypatch):
     s = _compat(settings)
     # AI を OpenAI 互換で動かしているときは「Claude」では訳せない(_create が Claude に送らないため)
     assert translators.configured(s, "openai_compat") and not translators.configured(s, "claude")
-    assert translate.current_provider(db, s) == "openai_compat"
+    assert translate.current_provider(s) == "openai_compat"
     assert translate.provider_label("openai_compat") == "OpenAI 互換"
     assert translate.translate_titles(db, s) == 1
     assert server.bodies()[0]["response_format"]["json_schema"]["name"] == "title_translations"
@@ -729,34 +731,36 @@ def test_settings_and_admin_pages(db, settings):
         assert "Web 検索は Claude でだけ使えます" in page
         assert "OpenAI 互換" in page
         admin = c.get("/admin").text
-        assert "OpenAI 互換 API(モデル qwen-test・接続先 100.64.1.2:11434)" in admin
-        assert "使えません(Claude のみ)" in admin
+        assert "OpenAI 互換 API qwen-test(接続先 100.64.1.2:11434" in admin
         assert "sk-hidden" not in admin and "sk-hidden" not in page
         assert 'class="flash error">この機能は使えません。Web 検索は Claude' not in page  # 意図した設定なので赤くしない
         assert "概算費用(Claude)" not in admin and "概算費用" in admin
     app = create_app(_compat(settings, ai_provider="claude", anthropic_model="claude-opus-5-5"), db)
     with TestClient(app) as c:
         _login(c)
-        assert "Claude(モデル claude-opus-5-5)" in c.get("/admin").text
+        assert "Claude claude-opus-5-5" in c.get("/admin").text
 
 
 def test_ai_disabled_wording(db, settings):
-    make_user(db)
+    uid = make_user(db)
+    give_key(db, settings, uid)
     cases = [
         # 設定済みだが NEWS_AI_ENABLED=false
         (_compat(settings, ai_enabled=False), "NEWS_AI_ENABLED"),
         (_compat(settings, ai_enabled=False, ai_provider="claude", has_anthropic_key=True), "NEWS_AI_ENABLED"),
-        # 未設定
-        (_compat(settings, ai_enabled=False, openai_compat_model=""), "接続先またはモデルが未設定"),
-        (_compat(settings, ai_enabled=False, ai_provider="claude", has_anthropic_key=False), "API キーまたは接続先が未設定"),
+        # 未登録
+        (_compat(settings, openai_compat_model=""), "AI の API キーが未登録です"),
+        (_compat(settings, openai_compat_key_required=True), "AI の API キーが未登録です"),
     ]
     for s, expect in cases:
+        if expect != "NEWS_AI_ENABLED":
+            db.execute("DELETE FROM user_ai_keys")
         with TestClient(create_app(s, db)) as c:
             _login(c)
             page = c.get("/settings").text
-            assert "AI 判定は無効です(" in page and expect in page, expect
+            assert "AI を使えません(" in page and expect in page, expect
             if expect == "NEWS_AI_ENABLED":
-                assert "接続先が未設定" not in page and "モデルが未設定" not in page
+                assert "未登録" not in page
             vuln_page = c.get("/vuln").text
             assert "Claude API キーを設定すると" not in vuln_page
             assert "AI 機能(Claude API または OpenAI 互換 API)を有効にすると" in vuln_page

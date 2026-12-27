@@ -9,7 +9,6 @@
     <article class="reader" data-id="{{ a.id }}"
              data-foreign="{{ '1' if foreign else '0' }}"
              data-auto-translate="{{ '1' if foreign and translate_available and user.translate_body_auto else '0' }}"
-             {% set summary_on = settings.ai_enabled and settings.summary_daily_limit > 0 %}
              data-auto-summary="{{ '1' if summary_on and user.summary_auto else '0' }}"
              data-has-full="{{ '1' if body.full_status == 'ok' else '0' }}"
              data-full-failed="{{ '1' if body.full_status == 'failed' else '0' }}"
@@ -49,7 +48,7 @@
         <button type="button" class="btn small js-load-full" {% if body.full_status == 'ok' %}hidden{% endif %}>本文を取得(広告を除いて表示)</button>
         {% if foreign %}
         <button type="button" class="btn small js-translate" data-cached="{{ '1' if trans_cached else '0' }}"
-                {% if not translate_available and not trans_cached %}disabled title="翻訳サービスの API キーが設定されていません"{% endif %}>
+                {% if not translate_available and not trans_cached %}disabled title="翻訳に使える API キーが登録されていません(設定の「AI の API キー」)"{% endif %}>
           {{ '翻訳を表示' if trans_cached else '日本語に翻訳' }}
         </button>
         {% endif %}

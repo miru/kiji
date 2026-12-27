@@ -6,6 +6,7 @@
 #       sudo kiji-admin version      # 設置済みのファイルと動いているサーバの版
 #       sudo kiji-admin reset-2fa taro   # 2 段階認証を解除する
 #       sudo kiji-admin unlock-login taro  # ログイン失敗によるロックを解除する
+#       sudo kiji-admin import-ai-keys taro  # kiji.env に残る全体の API キーを、その利用者のアカウントに移す
 set -eu
 ENV_FILE=/etc/kiji/kiji.env
 if [ "$(id -u)" -ne 0 ]; then
@@ -31,9 +32,10 @@ stop_child() {
 }
 trap stop_child INT TERM HUP
 exec 3<&0  # 非対話の sh は、裏で動かすコマンドの標準入力を /dev/null にするので、元の標準入力を渡す
+# kiji.env の値は環境変数のまま引き継がれる。秘密の値(API キー・NEWS_SECRET_KEY)は、ほかの利用者も ps で見られる
+# コマンドの引数には書かない
 setsid runuser -u kiji -- env \
   NEWS_DATA_DIR="${NEWS_DATA_DIR:-/var/lib/kiji}" \
-  ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
   NEWS_AI_MODEL="${NEWS_AI_MODEL:-claude-opus-5-5}" \
   NEWS_AI_DAILY_LIMIT="${NEWS_AI_DAILY_LIMIT:-1500}" \
   NEWS_FETCH_INTERVAL_MIN="${NEWS_FETCH_INTERVAL_MIN:-30}" \

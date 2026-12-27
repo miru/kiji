@@ -1,7 +1,7 @@
 """外国語の記事を日本語に翻訳する。
 
-翻訳サービスは Claude・DeepL・Google 翻訳・OpenAI・Gemini・OpenAI 互換から、API キー(接続先)が設定されているものを
-管理者が設定画面で選ぶ(全員共通)。サービスごとの呼び出しは translators.py。
+翻訳サービスは Claude・DeepL・Google 翻訳・OpenAI・Gemini・OpenAI 互換から、API キーを登録したものを
+利用者がそれぞれ設定画面で選ぶ(aikeys.py)。サービスごとの呼び出しは translators.py。
 
 - 見出し: 取得のたびに、新しい外国語記事の見出しをまとめて翻訳して articles.title_ja に保存する。
 - 本文: 記事画面で求められたときに翻訳し、articles.trans_html に保存する(元の本文が変わったら訳し直す)。
@@ -36,26 +36,20 @@ def provider_label(name: str | None) -> str:
     return translators.LABELS.get(name or "", name or "")
 
 
-def saved_provider(db: Database) -> str | None:
-    row = db.one("SELECT value FROM app_settings WHERE key = 'translate_provider'")
-    return row["value"] if row else None
+def current_provider(settings: Settings) -> str | None:
+    """利用者(settings は aikeys.for_user の結果)が使う翻訳サービス。選んだもの(無ければ NEWS_TRANSLATE_PROVIDER)→
+    キーのある最初のもの の順。
 
-
-def current_provider(db: Database, settings: Settings) -> str | None:
-    """使う翻訳サービス。設定画面で選んだもの → NEWS_TRANSLATE_PROVIDER → キーのある最初のもの の順。
-
-    API キーが一つもなければ None。選んだサービスのキーが外されたときも、使えるものに切り替わる。
+    API キーが一つもなければ None。選んだサービスのキーを消したときも、使えるものに切り替わる。
     """
     usable = translators.available(settings)
-    for name in (saved_provider(db), settings.translate_provider):
-        if name in usable:
-            return name
+    if settings.translate_provider in usable:
+        return settings.translate_provider
     return usable[0] if usable else None
 
 
-def set_provider(db: Database, name: str) -> None:
-    db.execute("INSERT INTO app_settings(key, value) VALUES ('translate_provider', ?) "
-               "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (name,))
+def set_provider(db: Database, user_id: int, name: str) -> None:
+    db.execute("UPDATE users SET translate_provider = ? WHERE id = ?", (name, user_id))
 
 _KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa\u30fc]")
 _LETTER = re.compile(r"[^\W\d_]", re.UNICODE)
@@ -126,9 +120,13 @@ TITLE_SCHEMA = {
 
 
 @usage.tracked("title_translate")
-def translate_titles(db: Database, settings: Settings, client=None) -> int:
-    """新しい外国語記事の見出しを翻訳し、翻訳した件数を返す。"""
-    provider = current_provider(db, settings)
+def translate_titles(db: Database, settings: Settings, client=None, user_id: int | None = None) -> int:
+    """新しい外国語記事の見出しを翻訳し、翻訳した件数を返す。
+
+    user_id は API キーを使う利用者(settings はその人のもの)。その人が購読しているフィードの記事だけを訳し、
+    24 時間の上限もその人の分で数える。None なら、すべての記事を対象に全体で数える。
+    """
+    provider = current_provider(settings)
     if provider is None:
         return 0
     if not db.one("SELECT 1 FROM users WHERE is_active = 1 AND translate_titles = 1"):
@@ -137,15 +135,17 @@ def translate_titles(db: Database, settings: Settings, client=None) -> int:
     since = (now - timedelta(hours=settings.pick_window_hours)).replace(microsecond=0).isoformat()
     ensure_lang(db, since)
     day_ago = (now - timedelta(hours=24)).isoformat()
-    used = db.one("SELECT COUNT(*) AS n FROM articles WHERE title_ja_at >= ?", (day_ago,))["n"]
+    used = titles_used(db, user_id, day_ago)
     budget = max(0, settings.title_translate_daily_limit - used)
     if budget == 0:
         return 0
     todo = db.query(
         """SELECT id, title FROM articles
            WHERE lang = 'foreign' AND is_ad = 0 AND title_ja_at IS NULL AND title != '' AND published_at >= ?
+             AND (? IS NULL OR id IN (SELECT af.article_id FROM article_feeds af
+                                      JOIN subscriptions s ON s.feed_id = af.feed_id AND s.user_id = ?))
            ORDER BY published_at DESC LIMIT ?""",
-        (since, budget),
+        (since, user_id, user_id, budget),
     )
     if not todo:
         return 0
@@ -169,13 +169,41 @@ def translate_titles(db: Database, settings: Settings, client=None) -> int:
             for r in batch:
                 if r["id"] in results and not acceptable_title(r["title"], results[r["id"]]):
                     # 原文に無い URL を含む訳は使わない(原文のまま表示する。再試行もしない)
-                    conn.execute("UPDATE articles SET title_ja_at = ? WHERE id = ?", (ts, r["id"]))
+                    conn.execute("UPDATE articles SET title_ja_at = ?, title_ja_by = ? WHERE id = ?",
+                                 (ts, user_id, r["id"]))
                 elif r["id"] in results:
-                    conn.execute("UPDATE articles SET title_ja = ?, title_ja_at = ? WHERE id = ?", (results[r["id"]], ts, r["id"]))
+                    conn.execute("UPDATE articles SET title_ja = ?, title_ja_at = ?, title_ja_by = ? WHERE id = ?",
+                                 (results[r["id"]], ts, user_id, r["id"]))
                     done += 1
                 elif refused:
                     # 拒否や解析失敗の見出しは再試行しない(原文のまま表示する)
-                    conn.execute("UPDATE articles SET title_ja_at = ? WHERE id = ?", (ts, r["id"]))
+                    conn.execute("UPDATE articles SET title_ja_at = ?, title_ja_by = ? WHERE id = ?",
+                                 (ts, user_id, r["id"]))
+    return done
+
+
+def titles_used(db: Database, user_id: int | None, since: str) -> int:
+    """since 以降に翻訳を試みた見出しの数(user_id の API キーを使った分。None なら全体)。"""
+    return db.one("SELECT COUNT(*) AS n FROM articles WHERE title_ja_at >= ? AND (? IS NULL OR title_ja_by = ?)",
+                  (since, user_id, user_id))["n"]
+
+
+def translate_titles_all(db: Database, settings: Settings) -> int:
+    """定期処理: 見出しの翻訳を使う利用者それぞれの API キーで、その人が購読している記事の見出しを訳す。
+
+    訳は記事に保存し、同じ記事を読める利用者に表示する(同じ見出しは 1 回だけ訳す。ほかの人のために訳すことはない)。
+    同じフィードを購読する人の間で偏らないよう、直近 24 時間に訳した件数が少ない人から順に使う。
+    """
+    from . import aikeys
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    users = [(titles_used(db, uid, since), uid, mine)
+             for uid, mine in aikeys.each_user(db, settings, "translate_titles") if current_provider(mine)]
+    done = 0
+    for _, uid, mine in sorted(users, key=lambda u: u[:2]):
+        try:
+            done += translate_titles(db, mine, user_id=uid)
+        except Exception:
+            log.exception("title translation failed for user %s", uid)
     return done
 
 
@@ -297,9 +325,9 @@ def translate_article(db: Database, article_id: int, user_id: int, settings: Set
         early, row = _prepare(db, article_id)
         if early is not None:
             return early
-        provider = current_provider(db, settings)
+        provider = current_provider(settings)
         if provider is None:
-            return {"ok": False, "message": "翻訳サービスの API キーが設定されていません(管理者がサーバーの設定ファイルに設定します)。"}
+            return {"ok": False, "message": "翻訳に使える API キーがありません。設定の「AI の API キー」で登録してください。"}
         with _gate.enter(article_id, user_id) as state:
             if state == inflight.BUSY:
                 return {"ok": False, "message": "ほかの翻訳を実行中です。終わってから試してください。"}
@@ -367,7 +395,8 @@ def _translate_and_save(db: Database, row, user_id: int, provider: str, settings
             conn.execute("UPDATE articles SET trans_html = ?, trans_hash = ?, trans_at = ?, trans_provider = ? WHERE id = ?",
                          (html, digest, ts, provider, article_id))
             if title_ja and not row["title_ja"]:
-                conn.execute("UPDATE articles SET title_ja = ?, title_ja_at = ? WHERE id = ?", (title_ja, ts, article_id))
+                conn.execute("UPDATE articles SET title_ja = ?, title_ja_at = ?, title_ja_by = ? WHERE id = ?",
+                             (title_ja, ts, user_id, article_id))
         done = True
         return {"ok": True, "html": html, "title_ja": title_ja, "cached": False, "truncated": truncated,
                 "provider_label": provider_label(provider)}

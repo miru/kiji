@@ -94,7 +94,7 @@ _lock = threading.Lock()
 
 
 def available(settings: Settings) -> bool:
-    """この機能を使える状態か(Claude API キーがあり、AI が有効で、サーバー側の上限が 1 以上)。"""
+    """この機能を使える状態か(利用者の Claude API キーがあり、AI が有効で、サーバー側の上限が 1 以上)。"""
     # --- openai_compat ---
     # Web 検索は Claude のサーバー側ツールなので、AI 機能を Claude で動かしていて API キーがあるときだけ使える
     if getattr(settings, "ai_provider", "claude") != "claude" or not getattr(settings, "has_anthropic_key", False):
@@ -233,19 +233,20 @@ def maybe_start(db: Database, settings: Settings, user, force: bool = False, cli
 
 # --- 実行 ---------------------------------------------------------------------
 
-def _client():
-    import anthropic
-    return anthropic.Anthropic()
+def _client(settings: Settings):
+    from . import recommend
+    return recommend._client(settings)
 
 
 def _create(client, settings: Settings, **kwargs):
     model = settings.web_search_model
-    if model in _FALLBACK_MODELS:
-        resp = client.beta.messages.create(
-            model=model, betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
-        )
-    else:
-        resp = client.messages.create(model=model, **kwargs)
+    with usage.claude_key_errors():
+        if model in _FALLBACK_MODELS:
+            resp = client.beta.messages.create(
+                model=model, betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
+            )
+        else:
+            resp = client.messages.create(model=model, **kwargs)
     usage.claude(resp, model)
     return resp
 
@@ -371,7 +372,7 @@ def _clean_ai(s, limit: int) -> str:
 @usage.tracked("web_search")
 def search(db: Database, settings: Settings, user_id: int, max_uses: int, client=None) -> dict:
     """Claude API で検索し、候補・検索結果・検索回数を返す(DB には書かない)。"""
-    client = client or _client()
+    client = client or _client(settings)
     tools = [
         {"type": WEB_SEARCH_TOOL_TYPE, "name": "web_search", "max_uses": max_uses, "allowed_callers": ["direct"]},
         {"name": SUBMIT_TOOL,
