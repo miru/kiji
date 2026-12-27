@@ -311,7 +311,12 @@ def test_opted_out_or_inactive_users_keys_are_not_used(db, settings, deepl):
         aikeys.save(db, settings, uid, "deepl", f"deepl-key-{uid}")
     db.execute("UPDATE users SET translate_titles = 0 WHERE id = ?", (a,))
     db.execute("UPDATE users SET is_active = 0 WHERE id = ?", (b,))
+    # 翻訳を使う(がキーの無い)人がほかにいても、その人のために 2 人のキーを使うことはない
+    c = make_user(db, "tanaka", admin=False)
+    db.execute("INSERT INTO subscriptions(user_id, feed_id, created_at) SELECT ?, id, ? FROM feeds", (c, now_iso()))
     assert translate.translate_titles_all(db, settings) == 0 and deepl == []
+    db.execute("UPDATE users SET translate_titles = 1 WHERE id = ?", (a,))
+    assert translate.translate_titles_all(db, settings) == 1 and deepl[0][0] == f"deepl-key-{a}"
 
 
 def test_title_limit_is_per_key_owner(db, settings, deepl):
