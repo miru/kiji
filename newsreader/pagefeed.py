@@ -662,6 +662,7 @@ def to_entries(items: list[Item], page_url: str):
             "title": it.title,
             "id": article_key(it.link)[:500],
             "published_parsed": dt.astimezone(timezone.utc).timetuple(),
+            "undated": it.date is None,  # 日時は見つけた時刻(fetcher._entry_dates)
             "summary": f"<p>{escape(it.text)}</p>" if it.text else "",
         })
     return SimpleNamespace(entries=entries, feed={"link": page_url})

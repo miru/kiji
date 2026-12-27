@@ -33,6 +33,7 @@ from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import httpx
+from starlette.concurrency import run_in_threadpool
 
 from . import adfilter, netguard
 from .config import Settings
@@ -198,7 +199,10 @@ def _looks_like_image(data: bytes) -> bool:
 
 
 async def shrink(data: bytes) -> bytes | None:
-    """画像を別のプロセスで確かめて縮小し、WebP のバイト列を返す。使えない画像なら None。"""
+    """画像を別のプロセスで確かめて縮小し、WebP のバイト列を返す。使えない画像なら None。
+
+    子プロセスを起こせない・時間内に終わらない(サーバーが混んでいる)ときは、画像のせいとは限らないので Retry。
+    """
     if not data or not _looks_like_image(data):
         return None
     async with _sem("shrink", SHRINK_CONCURRENCY):
@@ -210,14 +214,14 @@ async def shrink(data: bytes) -> bytes | None:
                 env=env, close_fds=True)
         except OSError:
             log.exception("thumbnail worker could not start")
-            return None
+            raise Retry("worker could not start") from None
         try:
             out, err = await asyncio.wait_for(proc.communicate(data), SHRINK_TIMEOUT)
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
             log.info("thumbnail worker timed out")
-            return None
+            raise Retry("worker timed out") from None
         except BaseException:
             if proc.returncode is None:
                 proc.kill()
@@ -262,6 +266,7 @@ def _recent(at: str | None, seconds: int) -> bool:
 
 
 def _mark(db: Database, article_id: int, state: str, key: str | None = None) -> None:
+    """結果を記録する。書き込みの順番待ちで画面全体を止めないよう、スレッドで呼ぶ。"""
     db.execute("UPDATE articles SET thumb_state = ?, thumb_key = ?, thumb_at = ? WHERE id = ?",
                (state, key, now_iso(), article_id))
 
@@ -324,15 +329,21 @@ async def _resolve(db: Database, settings: Settings, row, fetch) -> bytes | None
                 return None
             except Unavailable:
                 return None
-            data = await shrink(raw)
+            try:
+                data = await shrink(raw)
+            except Retry:
+                retry = True
+                return None
             if data is None:
                 return None
             try:
                 await asyncio.to_thread(_write, settings, key, data)
             except OSError:
+                # 空き容量が無いなど、画像のせいではないので、後で取り直す(「画像が無い」とは記録しない)
                 log.exception("thumbnail could not be saved")
+                retry = True
                 return None
-        _mark(db, article_id, "ok", key)
+        await run_in_threadpool(_mark, db, article_id, "ok", key)
         return data
 
     candidates = [row["image_url"]]
@@ -357,7 +368,7 @@ async def _resolve(db: Database, settings: Settings, row, fetch) -> bytes | None
             data = await attempt(url)
             if data:
                 return data
-    _mark(db, article_id, "failed" if retry else "none")
+    await run_in_threadpool(_mark, db, article_id, "failed" if retry else "none")
     return None
 
 

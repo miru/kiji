@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import platform
+import re
 import sqlite3
 import traceback
 from contextlib import asynccontextmanager
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
+from starlette.concurrency import run_in_threadpool
 
 from . import (auth, buildinfo, cluster, extract, feedcleanup, jobs, kev, later_add, mute, notify, opml, recommend,
                search, summarize, translate, translators, usage, vuln, websearch)
@@ -853,7 +855,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, folder: str | None = None, feed: int | None = None, view: str = "unread",
-             page: int = 1, after: str | None = None, fragment: int = 0):
+             page: int = 1, after: str | None = None, fragment: int = 0, picked: str | None = None):
         """記事の一覧。fragment=1 は、下までスクロールしたときに続きとして足す記事の行だけを返す(static/app.js)。"""
         user = current_user(request)
         uid = user["id"]
@@ -882,10 +884,13 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         # おすすめは 1 ページ目の上にだけ出す。おすすめに選んだ記事は、どのページでも一覧から外す
         # (1 ページ目だけで外すと、2 ページ目以降の一覧に同じ記事がもう一度出る)。一覧の問い合わせで外すので、
         # 1 ページの件数と「次へ」の有無は、おすすめを除いた一覧で数える
+        # 位置(after)から続けるときは、おすすめを選び直さず、1 ページ目に実際に出した記事(picked)だけを外す。
+        # 読むと(スクロールでの既読を含む)次点の記事が新しいおすすめになるので、選び直して外すと、どこにも
+        # 出していない記事が一覧から抜けてしまう
         has_picks = feed is None and view in ("unread", "all")
         show_picks = page == 1 and cursor is None and has_picks and not fragment
-        pick_rows = picks_for(uid, folder) if has_picks else []
-        pick_ids = {p["id"] for p in pick_rows}
+        pick_rows = picks_for(uid, folder) if has_picks and cursor is None else []
+        pick_ids = ({p["id"] for p in pick_rows} if cursor is None else _picked_ids(picked)) if has_picks else set()
         if pick_ids:
             where = [*where, f"a.id NOT IN ({','.join('?' * len(pick_ids))})"]
             params = [*params, *sorted(pick_ids)]
@@ -897,13 +902,14 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         next_after = None
         if cursor_col and has_more:
             next_after = f"{items[-1][cursor_col.split('.')[1]] or ''}~{items[-1]['id']}"
+        next_picked = ",".join(str(i) for i in sorted(pick_ids)) if next_after else ""
         if fragment:
             # 続きの行だけ(画面の枠・おすすめ・件数などは作らない。読み込んだ側の画面にもうある)
             items = [i for i in items if i["id"] not in pick_ids]
             items, clusters = group_list(uid, user, view, [], items)[1:]
             return render(request, "_list_more.html", user, items=items, clusters=clusters, view=view,
                           watched=watch.marked_ids(db, uid, [], items, clusters),
-                          more_url=more_url(folder, feed, view, next_after))
+                          more_url=more_url(folder, feed, view, next_after, next_picked))
         # 脆弱性まとめのカード(一覧から外した脆弱性ニュースの要点)
         vuln_card = None
         # フォルダの画面には出さない(脆弱性まとめはフォルダと同列の項目で、フォルダの中身ではない)
@@ -954,7 +960,8 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             later_done_total=later_total, later_tab_total=later_tab_total, later_upto=now_iso(),
             picks=picks, items=[i for i in items if i["id"] not in pick_ids] if show_picks else items, clusters=clusters,
             folders=folders_for(uid), folder=folder, feed=feed_row, view=view, page=page, has_more=has_more,
-            next_after=next_after, by_cursor=cursor is not None, more_url=more_url(folder, feed, view, next_after),
+            next_after=next_after, next_picked=next_picked, by_cursor=cursor is not None,
+            more_url=more_url(folder, feed, view, next_after, next_picked),
             ad_count=ad_count, last_job=last_job["finished_at"] if last_job else None, muted_count=muted_count,
             watched=watched,
             has_subs=bool(db.one("SELECT 1 FROM subscriptions WHERE user_id = ?", (uid,))),
@@ -974,12 +981,14 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         return cluster.group_page(picks, items, by_story=by_story,
                                   extra=cluster.visible_members(db, uid, shared) if shared else ())
 
-    def more_url(folder: str | None, feed: int | None, view: str, next_after: str | None) -> str | None:
+    def more_url(folder: str | None, feed: int | None, view: str, next_after: str | None,
+                 next_picked: str = "") -> str | None:
         """下までスクロールしたときに続きを読み込む URL(アプリの中のパス。続きが無ければ None)。"""
         if not next_after:
             return None
         q = ([("folder", folder)] if folder is not None else []) + ([("feed", str(feed))] if feed is not None else [])
-        return "/?" + urlencode([*q, ("view", view), ("after", next_after), ("fragment", "1")])
+        q += [("view", view), ("after", next_after)] + ([("picked", next_picked)] if next_picked else [])
+        return "/?" + urlencode([*q, ("fragment", "1")])
 
     # --- Web で見つけたおすすめ -------------------------------------------------
 
@@ -1135,7 +1144,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         })
 
     @app.post("/api/articles/{article_id}/opened")
-    async def article_opened(request: Request, article_id: int):
+    def article_opened(request: Request, article_id: int):
         """一覧の「元記事を開く」で元記事を開いたことを記録する(既読にはしない。フィードの整理の候補に使う)。"""
         user = current_user(request)
         check_csrf(request, user, None)
@@ -1184,6 +1193,11 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         user = current_user(request)
         check_csrf(request, user, None)
         data = await _json_object(request)
+        # 書き込みは別の処理(フィードの取得など)のロックを待つことがある。待つ間に、ほかの要求まで
+        # 止めないよう、スレッドで行う(下の mark_read も同じ)
+        return await run_in_threadpool(set_state, user, article_id, data)
+
+    def set_state(user, article_id: int, data: dict) -> dict:
         # --- robust-input --- 値の型を確かめる。真偽の欄は JSON の true / false だけ("false" などの文字列を
         # 真として扱わない)、feedback は -1・0・1 の整数だけ(static/app.js が送るのはこの形)
         for key in ("starred", "later_done", "read", "hidden"):
@@ -1226,6 +1240,14 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                     """INSERT INTO user_articles(user_id, article_id, read_at) VALUES (?,?,?)
                        ON CONFLICT(user_id, article_id) DO UPDATE SET read_at = excluded.read_at""",
                     (user["id"], sid, ts),
+                )
+        if "feedback" in data:
+            # 「興味なし」にした記事と同じ記事が、別のフィードの行でおすすめに出てこないようにする
+            for sid in with_same_url(user["id"], [article_id])[1:]:
+                db.execute(
+                    """INSERT INTO user_articles(user_id, article_id, feedback) VALUES (?,?,?)
+                       ON CONFLICT(user_id, article_id) DO UPDATE SET feedback = excluded.feedback""",
+                    (user["id"], sid, data["feedback"]),
                 )
         row = db.one("SELECT starred, later_done_at, feedback, read_at, hidden FROM user_articles "
                      "WHERE user_id = ? AND article_id = ?", (user["id"], article_id))
@@ -1343,6 +1365,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         user = current_user(request)
         check_csrf(request, user, None)
         data = await _json_object(request)
+        return await run_in_threadpool(mark_ids_read, user, data)
+
+    def mark_ids_read(user, data: dict) -> dict:
         # --- robust-input --- ids は整数(JSON の数値)の配列だけ。真偽値・小数・文字列や、SQLite の整数に
         # 入らない値は受け付けない(static/app.js が送るのは記事 ID の数値の配列)
         raw_ids = data.get("ids", [])
@@ -2131,6 +2156,13 @@ async def _json_object(request: Request) -> dict:
         raise HTTPException(400, "送信内容が不正です。")
     return data
 # --- /robust-input ---
+
+
+def _picked_ids(value: str | None) -> set[int]:
+    """一覧の続きの picked(1 ページ目のおすすめに出した記事の ID をコンマで並べたもの)。形が違えば空。"""
+    if not value or not re.fullmatch(r"[0-9]{1,18}(,[0-9]{1,18}){0,%d}" % (PICKS - 1), value):
+        return set()
+    return {int(i) for i in value.split(",")}
 
 
 def _list_cursor(value: str | None) -> tuple[str, int] | None:

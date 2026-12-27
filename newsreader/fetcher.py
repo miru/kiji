@@ -29,6 +29,10 @@ FEED_TIMEOUT = 60.0
 MAX_FEED_TITLE = 200
 DEAD_AFTER_ERRORS = 10
 MAX_BACKOFF = timedelta(hours=24)
+# 保持日数を過ぎた記事を 1 回の書き込みで消す件数(書き込みのロックを長く持ち続けないように分ける)
+PURGE_BATCH = 500
+# 消した記事の記録(purged_entries)を、フィードに載らなくなってから残しておく日数
+PURGED_KEEP_DAYS = 30
 
 
 @dataclass
@@ -39,18 +43,30 @@ class FetchResult:
     message: str = ""
 
 
-def _ts_to_iso(struct) -> str | None:
+def _ts_to_dt(struct) -> datetime | None:
     if not struct:
         return None
     try:
-        dt = datetime.fromtimestamp(calendar.timegm(struct), tz=timezone.utc)
+        return datetime.fromtimestamp(calendar.timegm(struct), tz=timezone.utc).replace(microsecond=0)
     except (OverflowError, ValueError, TypeError):
         return None
-    # 未来日付はフィードの誤りなので取得時刻に丸める
-    now = datetime.now(timezone.utc)
+
+
+def _entry_dates(entry) -> tuple[str, str | None, bool]:
+    """エントリーの (公開日時, フィードに書いてあった日時, 公開日時に取得時刻を使ったか)。
+
+    日時が無いものと、未来の日時(フィードの誤りとみなす)のものは、取得時刻を公開日時にする。
+    ページの監視で日付の無かった記事(pagefeed.to_entries の undated)は、見つけた時刻が入っている。
+    """
+    dt = _ts_to_dt(entry.get("published_parsed")) or _ts_to_dt(entry.get("updated_parsed"))
+    if dt is None:
+        return now_iso(), None, True
+    if entry.get("undated"):
+        return dt.isoformat(), None, True
+    now = datetime.now(timezone.utc).replace(microsecond=0)
     if dt > now + timedelta(hours=1):
-        dt = now
-    return dt.replace(microsecond=0).isoformat()
+        return now.isoformat(), dt.isoformat(), True
+    return dt.isoformat(), dt.isoformat(), False
 
 
 def _is_http_url(url: str) -> bool:
@@ -129,45 +145,97 @@ def _inherit_read(conn, article_id: int, feed_id: int, base: str) -> None:
     )
 
 
+@dataclass
+class _Prepared:
+    """保存する前に用意しておくエントリーの内容(書き込みのロックを取る前に作る)。"""
+    guid: str
+    published: str
+    entry_date: str | None
+    synthetic: bool
+    base: str
+    url: str
+    title: str
+    author: str
+    summary: str
+    snippet: str
+    image: str | None
+    ad_reason: str | None
+
+
+def _known_guids(db: Database, feed_id: int, guids: list[str]) -> set[str]:
+    out: set[str] = set()
+    for i in range(0, len(guids), 500):
+        chunk = guids[i:i + 500]
+        out |= {r[0] for r in db.query(
+            f"SELECT guid FROM article_feeds WHERE feed_id = ? AND guid IN ({','.join('?' * len(chunk))})",
+            (feed_id, *chunk))}
+    return out
+
+
+def _was_purged(row, p: _Prepared) -> bool:
+    """保持日数を過ぎて消した記事(purged_entries の行)が、まだフィードに載っているだけか。
+
+    日時の無い記事や未来の日時の記事は、公開日時が取得のたびに「今」になるので、日時では古いと分からない。
+    フィードに書いてある日時が前に見たときと同じなら同じ記事とみなし、日時を新しくして出し直した記事は
+    新着として取り込む。
+    """
+    return p.synthetic or (p.entry_date is not None and p.entry_date == row["entry_date"])
+
+
 def store_entries(db: Database, feed_id: int, parsed, retention_days: int) -> int:
     """パース済みフィードの記事を保存し、新規件数を返す。"""
     cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+    feed_link = parsed.feed.get("link") or ""
+    # 1. 記事の HTML の掃除(大きなフィードでは数秒かかる)は、書き込みのロックを取る前に済ませる。ロックを
+    #    持ったまま掃除すると、その間、ほかの利用者の既読やログインの書き込みも待たされる
+    listed: list[tuple[str, str, str, object]] = []
+    for entry in parsed.entries[:MAX_ENTRIES_PER_FETCH]:
+        link = (entry.get("link") or "").strip()
+        title = (entry.get("title") or "").strip() or "(無題)"
+        # javascript: などのリンクは画面に出すと危険なので、http(s) の記事だけを取り込む
+        if not _is_http_url(link):
+            continue
+        guid = (entry.get("id") or link or hashlib.sha1(title.encode()).hexdigest())[:500]
+        listed.append((guid, link, title, entry))
+    known = _known_guids(db, feed_id, [g for g, *_ in listed])
+    prepared: list[_Prepared] = []
+    for guid, link, title, entry in listed:
+        if guid in known:
+            continue
+        published, entry_date, synthetic = _entry_dates(entry)
+        if published < cutoff:
+            continue
+        summary = adfilter.clean_html(_entry_html(entry), base_url=link or feed_link)
+        prepared.append(_Prepared(
+            guid, published, entry_date, synthetic, article_key(link), clean_article_url(link), title[:500],
+            (entry.get("author") or "")[:200], summary, adfilter.html_to_text(summary, 300),
+            _entry_image(entry, summary), adfilter.detect_ad(title, link, _entry_categories(entry))))
+    # 2. 保存する
     new_count = 0
     newest: str | None = None
-    feed_link = parsed.feed.get("link") or ""
+    seen_at = now_iso()
     with db.connect() as conn:
-        for entry in parsed.entries[:MAX_ENTRIES_PER_FETCH]:
-            link = (entry.get("link") or "").strip()
-            title = (entry.get("title") or "").strip() or "(無題)"
-            # javascript: などのリンクは画面に出すと危険なので、http(s) の記事だけを取り込む
-            if not _is_http_url(link):
-                continue
-            guid = (entry.get("id") or link or hashlib.sha1(title.encode()).hexdigest())[:500]
+        for p in prepared:
             if conn.execute(
-                "SELECT 1 FROM article_feeds WHERE feed_id = ? AND guid = ?", (feed_id, guid)
+                "SELECT 1 FROM article_feeds WHERE feed_id = ? AND guid = ?", (feed_id, p.guid)
             ).fetchone():
                 continue
-            published = (
-                _ts_to_iso(entry.get("published_parsed"))
-                or _ts_to_iso(entry.get("updated_parsed"))
-                or now_iso()
-            )
-            if published < cutoff:
-                continue
-            newest = max(newest or published, published)
+            purged = conn.execute("SELECT entry_date FROM purged_entries WHERE feed_id = ? AND guid = ?",
+                                  (feed_id, p.guid)).fetchone()
+            if purged:
+                if _was_purged(purged, p):
+                    conn.execute("UPDATE purged_entries SET last_seen_at = ?, entry_date = ? WHERE feed_id = ? AND guid = ?",
+                                 (seen_at, p.entry_date, feed_id, p.guid))
+                    continue
+                conn.execute("DELETE FROM purged_entries WHERE feed_id = ? AND guid = ?", (feed_id, p.guid))
+            newest = max(newest or p.published, p.published)
             # 同じフィードの中で同じ URL の記事(guid だけが変わったもの)は 1 件にまとめる
-            base = article_key(link)
             if conn.execute(
                 """SELECT 1 FROM articles a JOIN article_feeds af ON af.article_id = a.id AND af.feed_id = ?
                    WHERE a.url_base = ? AND a.owner_id IS NULL""",
-                (feed_id, base),
+                (feed_id, p.base),
             ).fetchone():
                 continue
-            raw_html = _entry_html(entry)
-            ad_reason = adfilter.detect_ad(title, link, _entry_categories(entry))
-            summary = adfilter.clean_html(raw_html, base_url=link or feed_link)
-            image = _entry_image(entry, summary)
-            url, title, author = clean_article_url(link), title[:500], (entry.get("author") or "")[:200]
             # ほかのフィードが同じ URL の記事を配信済みでも、その行を使うのは、このフィードの記事と内容
             # (URL・見出し・著者・日時・要約・画像・広告の判定)がすべて同じときだけにする。URL が同じという
             # だけで行を共有すると、フィードが名乗った URL で、ほかのフィードの記事の内容(見出し・要約と、
@@ -178,15 +246,15 @@ def store_entries(db: Database, feed_id: int, parsed, retention_days: int) -> in
                      AND a.published_at = ? AND a.summary_html = ? AND COALESCE(a.image_url, '') = ? AND a.is_ad = ?
                      AND EXISTS (SELECT 1 FROM article_feeds af WHERE af.article_id = a.id)
                    ORDER BY a.id LIMIT 1""",
-                (base, url, title, author, published, summary, image or "", 1 if ad_reason else 0),
+                (p.base, p.url, p.title, p.author, p.published, p.summary, p.image or "", 1 if p.ad_reason else 0),
             ).fetchone()
             if same:
                 conn.execute(
                     "INSERT OR IGNORE INTO article_feeds(article_id, feed_id, guid) VALUES (?,?,?)",
-                    (same["id"], feed_id, guid),
+                    (same["id"], feed_id, p.guid),
                 )
                 continue
-            key = feed_article_key(feed_id, base)
+            key = feed_article_key(feed_id, p.base)
             stale = conn.execute("SELECT id FROM articles WHERE url_key = ?", (key,)).fetchone()
             if stale:
                 # このフィードに紐付いていない行が同じキーを持っている(紐付けが消えた行など。通常は起こらない)。
@@ -198,22 +266,25 @@ def store_entries(db: Database, feed_id: int, parsed, retention_days: int) -> in
                        summary_html, text_snippet, image_url, is_ad, ad_reason)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
-                    key, base, url, title, author,
-                    published, now_iso(), summary, adfilter.html_to_text(summary, 300), image,
-                    1 if ad_reason else 0, ad_reason,
+                    key, p.base, p.url, p.title, p.author, p.published, now_iso(), p.summary, p.snippet, p.image,
+                    1 if p.ad_reason else 0, p.ad_reason,
                 ),
             )
             conn.execute(
                 "INSERT INTO article_feeds(article_id, feed_id, guid) VALUES (?,?,?)",
-                (cur.lastrowid, feed_id, guid),
+                (cur.lastrowid, feed_id, p.guid),
             )
-            _inherit_read(conn, cur.lastrowid, feed_id, base)
+            _inherit_read(conn, cur.lastrowid, feed_id, p.base)
             new_count += 1
         if newest:
             conn.execute(
                 "UPDATE feeds SET last_entry_at = MAX(COALESCE(last_entry_at, ''), ?) WHERE id = ?",
                 (newest, feed_id),
             )
+        # フィードに載らなくなって久しい、消した記事の記録を忘れる。「変更なし」(304)が長く続くと last_seen_at も
+        # 古くなるので、内容を受け取って載っているものの時刻を直した後の、ここでだけ消す
+        conn.execute("DELETE FROM purged_entries WHERE feed_id = ? AND last_seen_at < ?",
+                     (feed_id, (datetime.now(timezone.utc) - timedelta(days=PURGED_KEEP_DAYS)).isoformat()))
     return new_count
 
 
@@ -359,9 +430,32 @@ async def fetch_due_feeds(db: Database, settings: Settings, force: bool = False,
 
 
 def purge_old(db: Database, retention_days: int) -> int:
+    """保持日数を過ぎた記事(「あとで読む」に入れたものを除く)を消し、消した件数を返す。
+
+    消した記事がフィードにまだ載っていると、日時の無い記事は次の取得で新着(未読)として戻ってしまうので、
+    どのフィードのどの記事を消したかを purged_entries に残す(store_entries が見る)。
+    """
     cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
-    return db.execute(
-        """DELETE FROM articles WHERE published_at < ?
-           AND id NOT IN (SELECT article_id FROM user_articles WHERE starred = 1)""",
-        (cutoff,),
-    )
+    total = 0
+    while True:
+        with db.connect() as conn:
+            ids = [r[0] for r in conn.execute(
+                """SELECT id FROM articles WHERE published_at < ?
+                   AND id NOT IN (SELECT article_id FROM user_articles WHERE starred = 1) LIMIT ?""",
+                (cutoff, PURGE_BATCH))]
+            if not ids:
+                return total
+            marks = ",".join("?" * len(ids))
+            conn.execute(
+                f"""INSERT INTO purged_entries(feed_id, guid, entry_date, last_seen_at)
+                    SELECT af.feed_id, af.guid, a.published_at, ? FROM article_feeds af
+                    JOIN articles a ON a.id = af.article_id WHERE af.article_id IN ({marks})
+                    ON CONFLICT(feed_id, guid) DO UPDATE SET entry_date = excluded.entry_date,
+                        last_seen_at = excluded.last_seen_at""", (now_iso(), *ids))
+            # 選んでから消すまでの間に「あとで読む」に入れた記事は消さない
+            deleted = conn.execute(
+                f"""DELETE FROM articles WHERE id IN ({marks})
+                    AND id NOT IN (SELECT article_id FROM user_articles WHERE starred = 1)""", ids).rowcount
+        total += deleted
+        if not deleted:
+            return total

@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -229,6 +229,16 @@ CREATE TABLE IF NOT EXISTS article_feeds (
     PRIMARY KEY (article_id, feed_id)
 );
 CREATE INDEX IF NOT EXISTS idx_article_feeds_feed ON article_feeds(feed_id);
+
+-- 保持日数を過ぎて消した記事のうち、フィードにまだ載っているかもしれないもの(fetcher.purge_old が書く)。
+-- 日時の無い記事が、消した後の取得で新着として戻らないようにする
+CREATE TABLE IF NOT EXISTS purged_entries (
+    feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+    guid TEXT NOT NULL,
+    entry_date TEXT,                        -- フィードに書いてあった日時(消したときは記事の公開日時)
+    last_seen_at TEXT NOT NULL,             -- 最後にフィードに載っていた時刻
+    PRIMARY KEY (feed_id, guid)
+) WITHOUT ROWID;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_article_feeds_guid ON article_feeds(feed_id, guid);
 
 CREATE TABLE IF NOT EXISTS user_articles (
@@ -628,6 +638,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_usage_at ON ai_usage(at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_summary_log ON summary_log(user_id, at)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_articles_cluster ON articles(cluster_id)")
+    # 記事を消すとき、利用者ごとの記録も消す(外部キー)。記事の側から引く索引が無いと、1 件ごとに表全体を読む
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_user_articles_article ON user_articles(article_id)")
     # 「開いた」記録を取り始めた時刻(フィードの整理で「読まれていない」と判断するのは、この時刻から一定期間たってから)
     conn.execute("INSERT OR IGNORE INTO app_settings(key, value) VALUES ('open_tracking_since', ?)", (now_iso(),))
     # --- passkey --- ユーザー名を入力しないログインで、パスキーの持ち主を一意に決めるため
@@ -653,6 +665,12 @@ def _migrate(conn: sqlite3.Connection) -> None:
                     WHERE url_base IS NULL AND owner_id IS NULL AND url_key LIKE '//%'""")
 
 
+# 問い合わせの計画に使う統計(ANALYZE)を取り直す間隔と、取り始める記事の件数、索引 1 つで調べる行数の目安
+ANALYZE_INTERVAL = timedelta(days=1)
+ANALYZE_MIN_ARTICLES = 1000
+ANALYZE_LIMIT = 400
+
+
 class Database:
     def __init__(self, path: Path | str):
         self.path = str(path)
@@ -661,6 +679,7 @@ class Database:
         with self.connect() as conn:
             conn.executescript(SCHEMA)
             _migrate(conn)
+        self.analyze()
 
     def _conn(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
@@ -700,3 +719,20 @@ class Database:
             if sql.lstrip().upper().startswith(("INSERT", "REPLACE")):
                 return cur.lastrowid or cur.rowcount
             return cur.rowcount
+
+    def analyze(self) -> bool:
+        """問い合わせの計画に使う統計を取り直す(1 日 1 回まで。取ったら True)。
+
+        統計が無いと、記事が増えたときに SQLite が遠回りの読み方を選ぶ(脆弱性まとめや検索が遅くなる)。
+        統計は接続を開いたときに読まれるので、起動時(ほかの接続を開く前)と定期処理で取る。
+        """
+        row = self.one("SELECT value FROM app_settings WHERE key = 'analyzed_at'")
+        if row and row["value"] > (datetime.now(timezone.utc) - ANALYZE_INTERVAL).isoformat():
+            return False
+        if self.one("SELECT COUNT(*) AS n FROM (SELECT 1 FROM articles LIMIT ?)", (ANALYZE_MIN_ARTICLES,))["n"] < ANALYZE_MIN_ARTICLES:
+            return False
+        with self.connect() as conn:
+            conn.execute(f"PRAGMA analysis_limit = {int(ANALYZE_LIMIT)}")
+            conn.execute("ANALYZE")
+            conn.execute("INSERT OR REPLACE INTO app_settings(key, value) VALUES ('analyzed_at', ?)", (now_iso(),))
+        return True
