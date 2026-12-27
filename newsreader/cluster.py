@@ -9,6 +9,8 @@
     多いので使わない)。
   - 英語など: 単語(小文字にし、複数形の s を落とす)。the・of などのありふれた語は使わない。
   - 数字と固有名詞らしい語(英数字の語、カタカナ語)を「手がかり語」として別に数え、一致を重視する。
+  - 日付の「1月」「2日」は、ほかの数字と区別して月・日として比べる(「1月2日」と「1月1日」は別の日付。
+    「3日」と製品名の「3」が偶然一致しても手がかりにしない)。「3日間」のような期間はただの数字。
   - 両方の見出しに、相手に無い数字があるときは別の話題とみなす(「iPhone 17」と「iPhone 18」など)。
   - 外国語の記事は、原題どうし・日本語訳(title_ja)どうしの両方で比べる。
   - 公開時刻が WINDOW_HOURS 以内の記事どうしだけを比べる。同じフィードの記事はまとめない。
@@ -32,7 +34,7 @@ from .urls import article_key
 log = logging.getLogger(__name__)
 
 # 判定ルールの版。ルールを変えたら上げると、直近の記事を判定し直す。
-VERSION = 1
+VERSION = 2
 WINDOW_HOURS = 48          # この時間以内に公開された記事どうしだけを比べる
 LOOKBACK_HOURS = 72        # これより前に公開された記事は、新着でも判定しない
 MAX_NEW = 500              # 1 回に判定する新着記事の上限(残りは次回)
@@ -51,6 +53,9 @@ CLUE_MIN = 2
 
 _KANJI = r"\u3400-\u4dbf\u4e00-\u9fff々〆ヶ"
 _KATA = r"\u30a1-\u30fa\u30fc"
+# 日付の月・日(「3日間」「3日ぶり」「3日連続」などの期間は除く)。「12/28」は「12月28日」と同じに扱う
+_DATE_RE = re.compile(r"(?<![\d.,])(\d{1,2})(月|日(?![間ぶ連目]))")
+_SLASH_DATE_RE = re.compile(r"(?<![\d/.])(1[0-2]|0?[1-9])/(3[01]|[12]\d|0?[1-9])(?![\d/.])")
 _TOKEN_RE = re.compile(rf"[{_KANJI}]+|[{_KATA}]+|[A-Za-z0-9]+(?:[.,][0-9]+)*")
 _JA_RE = re.compile(rf"[{_KANJI}{_KATA}\u3041-\u3096]")
 # 見出しの先頭・途中の【速報】[PR] などの飾り
@@ -113,6 +118,14 @@ def features(title: str | None) -> Feature:
     tokens: set[str] = set()
     clues: set[str] = set()
     numbers: set[str] = set()
+
+    def date(m: re.Match) -> str:
+        n = f"#{int(m.group(1))}{m.group(2)}"
+        tokens.add(n)
+        clues.add(n)
+        numbers.add(n)
+        return " "
+    t = _DATE_RE.sub(date, _SLASH_DATE_RE.sub(r"\1月\2日", t))
     for m in _TOKEN_RE.finditer(t):
         w = m.group(0)
         c = w[0]

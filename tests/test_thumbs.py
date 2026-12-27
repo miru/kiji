@@ -452,11 +452,12 @@ def test_noimage_svg_is_static_and_safe():
 
 
 def test_shrink_stops_a_worker_that_hangs(monkeypatch):
-    # 縮小の子プロセスが返ってこなければ、時間で止めて「使えない画像」として扱う
+    # 縮小の子プロセスが返ってこなければ、時間で止める(サーバーが混んでいるだけのこともあるので、後で取り直す)
     monkeypatch.setattr(thumbs, "_BOOT", "import time; time.sleep(30)")
     monkeypatch.setattr(thumbs, "SHRINK_TIMEOUT", 0.5)
     started = time.monotonic()
-    assert _run(thumbs.shrink(_png())) is None
+    with pytest.raises(thumbs.Retry):
+        _run(thumbs.shrink(_png()))
     assert time.monotonic() - started < 10
 
 

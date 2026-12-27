@@ -126,16 +126,30 @@ def _candidates(db: Database, user_id: int, since_iso: str, exclude_vuln: bool =
 
 
 def _signals(db: Database, user_id: int):
-    """利用者の反応(直近 90 日)。"""
+    """利用者の反応(直近 90 日)。
+
+    同じ URL の記事(別のフィードの行)に付いた同じ評価は、1 回だけ数える(片方の feedback を 0 にして返す)。
+    """
     since = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
-    return db.query(
-        """SELECT a.id, a.title, a.title_ja, a.text_snippet, ua.feedback, ua.starred, ua.read_at, ua.hidden,
+    rows = db.query(
+        """SELECT a.id, a.url_base, a.title, a.title_ja, a.text_snippet, ua.feedback, ua.starred, ua.read_at, ua.hidden,
                   (SELECT MIN(af.feed_id) FROM article_feeds af WHERE af.article_id = a.id) AS feed_id
            FROM user_articles ua JOIN articles a ON a.id = ua.article_id
            WHERE ua.user_id = ? AND (ua.feedback != 0 OR ua.starred = 1 OR ua.read_at IS NOT NULL OR ua.hidden = 1)
-             AND COALESCE(ua.read_at, a.published_at) >= ?""",
+             AND COALESCE(ua.read_at, a.published_at) >= ?
+           ORDER BY a.id""",
         (user_id, since),
     )
+    seen: set[tuple[str, int]] = set()
+    out = []
+    for row in map(dict, rows):
+        if row["feedback"] and row["url_base"]:
+            if (row["url_base"], row["feedback"]) in seen:
+                row["feedback"] = 0
+            else:
+                seen.add((row["url_base"], row["feedback"]))
+        out.append(row)
+    return out
 
 
 def compute_local_scores(db: Database, user_id: int, profile: str, candidates,
@@ -427,12 +441,14 @@ def _user_context(db: Database, user_id: int, profile: str) -> str:
     liked = db.query(
         """SELECT a.title FROM user_articles ua JOIN articles a ON a.id = ua.article_id
            WHERE ua.user_id = ? AND (ua.feedback > 0 OR ua.starred = 1)
-           ORDER BY COALESCE(ua.read_at, a.published_at) DESC LIMIT 30""",
+           GROUP BY COALESCE(a.url_base, a.id)
+           ORDER BY MAX(COALESCE(ua.read_at, a.published_at)) DESC LIMIT 30""",
         (user_id,),
     )
     disliked = db.query(
         """SELECT a.title FROM user_articles ua JOIN articles a ON a.id = ua.article_id
-           WHERE ua.user_id = ? AND ua.feedback < 0 ORDER BY a.published_at DESC LIMIT 30""",
+           WHERE ua.user_id = ? AND ua.feedback < 0
+           GROUP BY COALESCE(a.url_base, a.id) ORDER BY MAX(a.published_at) DESC LIMIT 30""",
         (user_id,),
     )
     # 見出し(フィードの配信元が書いたもの)と興味プロファイル(フィード名から作ったものや AI が書き直したものを

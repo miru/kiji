@@ -160,8 +160,11 @@ def clean_html(raw: str, base_url: str | None = None) -> str:
         if tag == "a":
             href = el.get("href") or ""
             if _host_matches(href, AD_HOSTS) or _host_matches(href, TRACKING_HOSTS):
-                # 広告リンクは画像ごと削除する
-                if el.find(".//img") is not None or not (el.text_content() or "").strip():
+                # 広告の画像(バナー)や文字の無いリンクは丸ごと、文字のリンクはリンクだけを外して文字を残す。
+                # アフィリエイトのリンクは計測用の画像を文字と一緒に入れていることが多く、丸ごと消すと文が欠ける
+                # (計測用の画像は、この後の img の処理で消える)
+                if (any(not _is_tracking_img(img) for img in el.iter("img"))
+                        or not (el.text_content() or "").strip()):
                     el.drop_tree()
                 else:
                     el.drop_tag()

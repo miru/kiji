@@ -147,31 +147,33 @@
 
   // スクロールで既読にする記事の見張りに加える(続きを読み込んで足した行に使う。スクロール既読がオフなら何もしない)
   let watchForRead = () => {};
+  // 見張りを始める(「戻る」で開き直したときは、読んでいた位置に戻し終えてから。下の restore)
+  let startReadWatch = () => {};
+
+  // まとめて既読にして、一覧を開き直す。/api/mark-read は 1 回 500 件までなので分けて送る
+  const markAndReload = async (button, ids) => {
+    if (!ids.length) return;
+    button.disabled = true;
+    try {
+      for (let i = 0; i < ids.length; i += 500) await post("/api/mark-read", { ids: ids.slice(i, i + 500) });
+      location.reload();
+    } catch (err) {
+      console.error(err);
+      button.disabled = false;
+    }
+  };
 
   // 表示中の記事を既読にする(続きを読み込んで足した記事と、まとめた「ほか N 件」の記事も含める)
-  document.querySelector(".js-mark-page")?.addEventListener("click", async () => {
-    const ids = [...new Set([...document.querySelectorAll(".row[data-id], .pick[data-id]")].flatMap(idsOf))];
-    if (!ids.length) return;
-    await post("/api/mark-read", { ids });
-    location.reload();
+  document.querySelector(".js-mark-page")?.addEventListener("click", (e) => {
+    markAndReload(e.currentTarget, [...new Set([...document.querySelectorAll(".row[data-id], .pick[data-id]")].flatMap(idsOf))]);
   });
 
-  // 脆弱性まとめ: この日を既読にする / 未読ダイジェスト: このトピック・このフォルダを既読にする
-  document.querySelectorAll(".js-mark-ids").forEach((b) =>
-    b.addEventListener("click", async () => {
-      const ids = idsOf(b);
-      if (!ids.length) return;
-      b.disabled = true;
-      try {
-        // /api/mark-read は 1 回 500 件までなので分けて送る
-        for (let i = 0; i < ids.length; i += 500) await post("/api/mark-read", { ids: ids.slice(i, i + 500) });
-        location.reload();
-      } catch (err) {
-        console.error(err);
-        b.disabled = false;
-      }
-    })
-  );
+  // 一覧の「ほか N 件」のまとめて既読 / 脆弱性まとめ: この日を既読にする / 未読ダイジェスト: このトピック・
+  // このフォルダを既読にする(続きの読み込みで後から足した行のボタンでも動くよう、document で受ける)
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest(".js-mark-ids");
+    if (b) markAndReload(b, idsOf(b));
+  });
 
   // スクロールで既読: 画面に表示された記事が、スクロールで画面上端(固定ヘッダーの下端)より上に出たら既読にする。
   // 一度も十分に表示されなかった記事(読み込み時にすでに上にあった記事など)は対象にしない。
@@ -239,9 +241,11 @@
     // まとめた行は、代表が既読でもほかに未読の記事があれば(data-ids あり)対象にする
     const READ_TARGETS =
       ".pick[data-id]:not(.is-read), .row[data-id]:not(.is-read), .pick[data-ids], .row[data-ids], .vuln-item[data-ids]:not(.is-read)";
-    scrollMain.querySelectorAll(READ_TARGETS).forEach((el) => observer.observe(el));
-    watchForRead = (el) => {
-      if (el.matches(READ_TARGETS)) observer.observe(el);
+    startReadWatch = () => {
+      scrollMain.querySelectorAll(READ_TARGETS).forEach((el) => observer.observe(el));
+      watchForRead = (el) => {
+        if (el.matches(READ_TARGETS)) observer.observe(el);
+      };
     };
     // 記事を開いたりタブを閉じたりする前に、まだ送っていない分を送る
     document.addEventListener("visibilitychange", () => {
@@ -534,9 +538,24 @@
 
   // キーボード操作: j/k で移動、o/Enter で開く、s であとで読む
   // (行は続きの読み込みで増えるので、キーを押すたびに数え直す。足すのは一覧の下なので、今の位置はずれない)
+  // まだ選んでいないときと、選んだ記事がスクロールで画面の外に出たときは、いま画面に見えている記事から始める
   let rows = [];
   let idx = -1;
+  let movedAt = 0;
+  const barBottom = () => document.querySelector(".topbar")?.getBoundingClientRect().bottom || 0;
+  const onScreen = (el) => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > barBottom() && r.top < window.innerHeight;
+  };
+  const moveRow = (step) => {
+    // 続けて押したときは、滑らかなスクロールの途中で画面の外にあっても、選んだ記事の次へ進む
+    if (idx >= 0 && (performance.now() - movedAt < 1000 || onScreen(rows[idx]))) return focusRow(idx + step);
+    const first = rows.findIndex((el) => el.getBoundingClientRect().top >= barBottom() - 1);
+    if (step > 0) focusRow(first < 0 ? rows.length - 1 : first);
+    else focusRow((first < 0 ? rows.length : first) - 1);
+  };
   const focusRow = (i) => {
+    movedAt = performance.now();
     rows.forEach((r) => r.classList.remove("is-focused"));
     idx = Math.max(0, Math.min(rows.length - 1, i));
     const el = rows[idx];
@@ -549,8 +568,8 @@
     if (!rows.length) return;
     // ボタンやリンクにフォーカスがあるときの Enter は、そのボタン・リンクの操作(ここで記事まで開かない)
     const onControl = e.key === "Enter" && e.target.closest("a, button, summary, [role=button]");
-    if (e.key === "j") focusRow(idx + 1);
-    else if (e.key === "k") focusRow(idx - 1);
+    if (e.key === "j") moveRow(1);
+    else if (e.key === "k") moveRow(-1);
     else if ((e.key === "o" || e.key === "Enter") && idx >= 0 && !onControl) rows[idx].querySelector("h3 a")?.click();
     else if (e.key === "s" && idx >= 0) rows[idx].querySelector(".js-star")?.click();
   });
@@ -560,6 +579,7 @@
   // 新着が届いても、ずれたり重なったりしない。念のため、もう表示している記事(おすすめを含む)は足さない。
   // 読み込めないとき(通信の失敗・ログインが切れた)は、隠していた「次へ」(今の続きの位置に直したもの)を出す。
   // JavaScript が無効なときは、ページに書いてある「次へ」でこれまでどおりページを送る。
+  let restoring = null;
   const morePager = document.querySelector(".main .pager[data-more]");
   const moreRows = document.querySelector(".main .list-section .rows");
   if (morePager && moreRows && !(window.kijiOffline && window.kijiOffline.isOffline())) {
@@ -724,8 +744,12 @@
       if (nav && nav.type === "back_forward") saved = JSON.parse(sessionStorage.getItem(STATE_KEY) || "null");
       else sessionStorage.removeItem(STATE_KEY);
     } catch (err) {}
-    if (saved && saved.chunks > 0) restore(saved);
+    if (saved && saved.chunks > 0) restoring = restore(saved);
   }
+  // 位置を戻している間は、一覧の先頭に新しく届いた記事が一瞬だけ画面に入り、読んだものとして数えてしまうので、
+  // 戻し終えてから、スクロールでの既読の見張りを始める
+  if (restoring) restoring.catch(() => {}).finally(() => requestAnimationFrame(() => startReadWatch()));
+  else startReadWatch();
 
   // 一覧の「元記事を開く」: 開いたことだけを記録する(既読にはしない。設定の「整理の候補」に使う)。
   // ページを離れても送れるよう keepalive で送り、失敗しても元記事を開く動作は妨げない
