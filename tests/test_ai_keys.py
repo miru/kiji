@@ -291,6 +291,19 @@ def test_shared_article_is_translated_once_and_turns_alternate(db, settings, dee
     assert [k for k, _ in deepl] == ["deepl-key-of-a", "deepl-key-of-b"] * 2
 
 
+def test_title_of_an_article_added_by_url_uses_only_the_owners_key(db, settings, deepl):
+    """URL を指定して「あとで読む」に入れた記事(フィードを持たない)の見出しは、入れた本人のキーで訳す。"""
+    a, b = make_user(db, "sato"), make_user(db, "suzuki", admin=False)
+    db.execute("INSERT INTO articles(url_key, url, title, published_at, fetched_at, lang, owner_id) "
+               "VALUES ('u1:x', 'https://example.com/x', 'My own page about news', ?, ?, 'foreign', ?)",
+               (now_iso(), now_iso(), a))
+    aikeys.save(db, settings, b, "deepl", "deepl-key-of-b")
+    assert translate.translate_titles_all(db, settings) == 0 and deepl == []
+    aikeys.save(db, settings, a, "deepl", "deepl-key-of-a")
+    assert translate.translate_titles_all(db, settings) == 1
+    assert deepl == [("deepl-key-of-a", ["My own page about news"])]
+
+
 def test_opted_out_or_inactive_users_keys_are_not_used(db, settings, deepl):
     a, b = make_user(db, "sato"), make_user(db, "suzuki", admin=False)
     add_article(db, add_feed(db, [a, b], "https://example.com/shared"), "s")

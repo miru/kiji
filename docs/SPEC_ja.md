@@ -86,6 +86,8 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `urls.py` | URL の正規化(フィード URL、記事の重複判定キー、追跡用パラメータの除去) |
 | `opml.py` | OPML の取り込み・書き出し |
 | `recommend.py` | おすすめのローカル判定(理由 `local_reason` を含む)と AI 判定、興味プロファイルの AI による書き直し、AI 呼び出しの共通部分(`_create()`。OpenAI 互換のときは `openai_compat.py` に回す) |
+| `aikeys.py` | 利用者ごとの API キー(暗号化しての保存、その利用者のキーだけを入れた設定を返す `for_user()`、以前の版の全体のキーの移行) |
+| `aikeys_web.py` | 「AI の API キー」の設定画面とルート(登録・変更・削除、AI のサービスの選択) |
 | `translate.py` | 言語判定、翻訳サービスの選択、見出し・本文の翻訳と保存 |
 | `translators.py` | 翻訳サービスごとの呼び出し(Claude・DeepL・Google 翻訳・OpenAI・Gemini・OpenAI 互換) |
 | `vuln.py` | 脆弱性関連ニュースの判別、AI による補足、まとめの組み立て |
@@ -149,6 +151,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `page_offer.html` | フィードが見つからないときの「このページを監視して購読する」確認画面 |
 | `later_add.html` | URL を「あとで読む」に入れる確認画面・貼り付け欄と、ブックマークレット・Android・iPhone の案内 |
 | `settings.html` | 設定画面(興味プロファイル、読み方、表示、注目語、表示しない語、Web 検索、共有、脆弱性の通知、整理の候補、購読フィード、2 段階認証の状態、AI アプリから使う(MCP)、OPML、いちばん下に版番号) |
+| `aikeys_settings.html` | 「AI の API キー」の設定画面(サービスごとの登録の状態、登録・変更・削除、AI のサービスの選択、自分のキーの利用量) |
 | `twofa_settings.html` | 2 段階認証の設定画面(QR コード、リカバリーコード、作り直し、解除) |
 | `admin.html` | 管理画面(アカウントと 2 段階認証の状態、動いている版と更新処理と最後のバックアップ、AI のサービス、フィードの状態、AI の利用量) |
 | `login.html` / `password.html` | ログイン、パスワード変更 |
@@ -209,6 +212,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `/var/lib/kiji/news.db` | データ(`NEWS_DATA_DIR` の下の `news.db`) |
 | `/var/lib/kiji/running.json` | 動いているサーバの版・コミット・起動日時・PID(サーバが起動時に書く、0640) |
 | `/var/lib/kiji/backups` | バックアップ(`NEWS_BACKUP_DIR`、0700、kiji:kiji) |
+| `/var/lib/kiji/ai-keys.secret` | 利用者ごとの API キーを暗号化する鍵(0600。`NEWS_SECRET_KEY` が無いときに、最初のキーの登録で自動で作る。バックアップには入れない) |
 | `/var/lib/kiji/thumbs` | 記事一覧のサムネイル(縮小した WebP。`<キーの先頭 2 文字>/<キー>.webp`、0700。バックアップには入れない) |
 | `/etc/systemd/system/kiji.service` | systemd ユニット |
 | `/etc/systemd/system/kiji-backup.service` / `kiji-backup.timer` | 毎日のバックアップのユニットとタイマー |
@@ -255,7 +259,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 
 ### kiji-admin
 
-`sudo kiji-admin <サブコマンド>` で、`python -m newsreader` を本番の設定・実行ユーザーで動かします。root でなければ終了します。`/etc/kiji/kiji.env` を `set -a` で読み込み、`/opt/kiji/app` に移って `setsid runuser -u kiji -- env ... /opt/kiji/venv/bin/python -m newsreader "$@"` を実行します。`setsid` で新しいセッションにするので、kiji ユーザーのプロセスは root の端末を制御端末として持ちません(持っていると、kiji ユーザーを乗っ取った攻撃者がそのプロセスに入り込み、`ioctl(TIOCSTI)` で root の端末に入力を差し込める)。標準入出力はそのまま渡すので、確認の質問やパイプからの入力は使えます。新しいセッションには端末の Ctrl-C が届かないため、kiji-admin が受けた INT・TERM・HUP を `runuser` に TERM として伝え、終わるまで待ってその終了コードで終えます。`env` で `NEWS_DATA_DIR`(既定 `/var/lib/kiji`)・`ANTHROPIC_API_KEY`・`NEWS_AI_MODEL`・`NEWS_AI_DAILY_LIMIT`・`NEWS_FETCH_INTERVAL_MIN`・`NEWS_RETENTION_DAYS`・`NEWS_PICK_WINDOW_HOURS` を明示し、`HOME=/var/lib/kiji` にします。`restore`・`import-opml`・`set-profile` に相対パスで渡したファイルを、呼び出したディレクトリから探せるよう、そのディレクトリを `KIJI_CALLER_CWD` で渡します。
+`sudo kiji-admin <サブコマンド>` で、`python -m newsreader` を本番の設定・実行ユーザーで動かします。root でなければ終了します。`/etc/kiji/kiji.env` を `set -a` で読み込み、`/opt/kiji/app` に移って `setsid runuser -u kiji -- env ... /opt/kiji/venv/bin/python -m newsreader "$@"` を実行します。`setsid` で新しいセッションにするので、kiji ユーザーのプロセスは root の端末を制御端末として持ちません(持っていると、kiji ユーザーを乗っ取った攻撃者がそのプロセスに入り込み、`ioctl(TIOCSTI)` で root の端末に入力を差し込める)。標準入出力はそのまま渡すので、確認の質問やパイプからの入力は使えます。新しいセッションには端末の Ctrl-C が届かないため、kiji-admin が受けた INT・TERM・HUP を `runuser` に TERM として伝え、終わるまで待ってその終了コードで終えます。`env` で `NEWS_DATA_DIR`(既定 `/var/lib/kiji`)・`NEWS_AI_MODEL`・`NEWS_AI_DAILY_LIMIT`・`NEWS_FETCH_INTERVAL_MIN`・`NEWS_RETENTION_DAYS`・`NEWS_PICK_WINDOW_HOURS` を明示し、`HOME=/var/lib/kiji` にします。ほかの値は環境変数のまま引き継がれます。コマンドの引数は `ps` でほかの利用者にも見えるので、秘密の値(API キー・`NEWS_SECRET_KEY`)は `env` の引数に書きません。`restore`・`import-opml`・`set-profile` に相対パスで渡したファイルを、呼び出したディレクトリから探せるよう、そのディレクトリを `KIJI_CALLER_CWD` で渡します。
 
 ## 設定
 
@@ -282,14 +286,15 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `NEWS_FETCH_CONCURRENCY` | `8` | 同時に取得するフィード数 |
 | `NEWS_RETENTION_DAYS` | `60` | 記事の保持日数 |
 | `NEWS_PICK_WINDOW_HOURS` | `72` | おすすめ・見出し翻訳の対象期間(時間) |
-| `ANTHROPIC_API_KEY` | 空 | Claude API キー。キーそのものは anthropic SDK が環境変数から読む |
-| `ANTHROPIC_AUTH_TOKEN` | 空 | `ANTHROPIC_API_KEY` と同じく、あれば `NEWS_AI_ENABLED` の既定を真にする |
-| `NEWS_AI_ENABLED` | 使う AI サービスが設定済みなら `true`(`claude` なら `ANTHROPIC_API_KEY` か `ANTHROPIC_AUTH_TOKEN` がある、`openai_compat` なら接続先とモデルがある) | AI を使う機能(AI 判定・興味プロファイルの書き直し・Claude での翻訳・脆弱性の AI 補足・要点・ページ監視の AI・Web 検索)を有効にする。キーの環境変数なしで `true` にするのは、anthropic SDK のほかの認証情報(`ANTHROPIC_PROFILE` やディスク上のプロファイル、ワークロード ID 連携)を使う場合のためで、kiji はキーの有無を確かめない。認証情報が無いと、各機能は API の呼び出しで失敗する |
+| `ANTHROPIC_API_KEY` | 空 | Claude の API キー。以前の版の全体のキー。**使わない**。残っていれば、更新後の最初の起動で利用者のアカウントに移す(「利用者ごとの API キー」) |
+| `ANTHROPIC_AUTH_TOKEN` | 空 | 以前の版の全体の認証トークン。**使わない**(API キーではないので、アカウントにも移せない)。残っていれば警告する |
+| `NEWS_AI_ENABLED` | `true` | AI を使う機能(AI 判定・興味プロファイルの書き直し・Claude での翻訳・脆弱性の AI 補足・要点・未読ダイジェストの AI・ページ監視の AI・Web 検索)を、管理者がサーバー全体で止めるためのスイッチ。`true` でも、AI を使えるのは使える API キーがある利用者だけ(「利用者ごとの API キー」) |
 | `NEWS_AI_MODEL` | `claude-opus-5-5` | Claude API のモデル(OpenAI 互換のときは使わず、`NEWS_OPENAI_COMPAT_MODEL` を全機能で使う) |
-| `NEWS_AI_PROVIDER` | 空 | AI 機能に使うサービス(`claude`・`openai_compat`)。空なら、Claude のキーがあれば `claude`、なければ OpenAI 互換の接続先とモデルがあれば `openai_compat`、どちらも無ければ `claude`。不正な値は警告して空と同じ扱い |
+| `NEWS_AI_PROVIDER` | 空 | 利用者が選んでいないときに AI 機能に使うサービスの既定(`claude`・`openai_compat`)。空なら `claude`。その利用者が使えなければ、使えるほうになる。不正な値は警告して空と同じ扱い |
 | `NEWS_OPENAI_COMPAT_BASE_URL` | 空 | OpenAI 互換 API の接続先(`/chat/completions` の手前まで。例 `http://127.0.0.1:11434/v1`)。http(s) のみで、ユーザー名・パスワード・クエリ・フラグメント・範囲外のポートを含むと警告して使わない。末尾の `/` は除く |
 | `NEWS_OPENAI_COMPAT_MODEL` | 空 | OpenAI 互換 API のモデル名。接続先と両方そろったときだけ OpenAI 互換を使える |
-| `NEWS_OPENAI_COMPAT_API_KEY` | 空 | OpenAI 互換 API のキー(任意)。`Authorization: Bearer` で接続先の `/chat/completions` にだけ送る |
+| `NEWS_OPENAI_COMPAT_API_KEY` | 空 | OpenAI 互換 API のキー。以前の版の全体のキー。**使わない**。残っていれば、更新後の最初の起動で利用者のアカウントに移す(「利用者ごとの API キー」) |
+| `NEWS_OPENAI_COMPAT_KEY_REQUIRED` | 接続先がインターネット上なら `true`、手元なら `false` | OpenAI 互換 API を使うのに、利用者ごとの API キーを必要とするか。`false` なら、キーを登録していない利用者も、`Authorization` なしでこの接続先を使う。手元とみなすのは、インターネット上でない IP アドレス(ループバック・LAN・Tailscale など)、`localhost` などドットの無い名前、`.localhost`・`.local`・`.lan`・`.internal`・`.home.arpa`・`.ts.net` で終わる名前(名前解決はしない) |
 | `NEWS_OPENAI_COMPAT_TIMEOUT` | `300`(秒、小数可、1 未満は 1) | 1 回の呼び出し全体の待ち時間(構造化出力の方式を切り替えて送り直す分を含む。接続は最大 15 秒)。時間切れ・接続失敗の後は `min(600, max(60, この値))` 秒その接続先を呼び出さない |
 | `NEWS_OPENAI_COMPAT_JSON` | `schema` | 構造化出力の方式(`schema`・`json_object`・`prompt`)。不正な値は既定 |
 | `NEWS_OPENAI_COMPAT_REASONING` | 空 | `reasoning_effort` を送るか(空・`off`: 送らない、`auto`: 機能ごとの effort、`none`・`minimal`・`low`・`medium`・`high`: 固定) |
@@ -300,15 +305,15 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `NEWS_AI_MAX_PER_RUN` | `400` | AI 判定の 1 回の実行・1 人あたりの上限 |
 | `NEWS_AI_DAILY_LIMIT` | `1500` | AI 判定の 1 人あたり 24 時間の上限 |
 | `NEWS_TRANSLATE_DAILY_LIMIT` | `100` | 本文翻訳の 1 人あたり 24 時間の上限(保存済みの訳の表示は数えない) |
-| `NEWS_TITLE_TRANSLATE_DAILY_LIMIT` | `2000` | 見出し翻訳の全体での 24 時間の上限 |
-| `NEWS_TRANSLATE_PROVIDER` | 空 | 管理者が画面で選ぶまでの既定の翻訳サービス(`claude`・`deepl`・`google`・`openai`・`gemini`・`openai_compat`)。小文字にそろえる |
-| `DEEPL_API_KEY` | 空 | DeepL の API キー |
-| `GOOGLE_TRANSLATE_API_KEY` | 空 | Google Cloud Translation(v2)の API キー |
-| `OPENAI_API_KEY` | 空 | OpenAI の API キー |
+| `NEWS_TITLE_TRANSLATE_DAILY_LIMIT` | `2000` | 見出し翻訳の 1 人(1 人の API キー)あたり 24 時間の上限 |
+| `NEWS_TRANSLATE_PROVIDER` | 空 | 利用者が画面で選ぶまでの既定の翻訳サービス(`claude`・`deepl`・`google`・`openai`・`gemini`・`openai_compat`)。小文字にそろえる |
+| `DEEPL_API_KEY` | 空 | DeepL の API キー。以前の版の全体のキー。**使わない**。残っていれば、更新後の最初の起動で利用者のアカウントに移す(「利用者ごとの API キー」) |
+| `GOOGLE_TRANSLATE_API_KEY` | 空 | Google Cloud Translation(v2)の API キー。以前の版の全体のキー。**使わない**。残っていれば、更新後の最初の起動で利用者のアカウントに移す(「利用者ごとの API キー」) |
+| `OPENAI_API_KEY` | 空 | OpenAI の API キー。以前の版の全体のキー。**使わない**。残っていれば、更新後の最初の起動で利用者のアカウントに移す(「利用者ごとの API キー」) |
 | `NEWS_OPENAI_MODEL` | `gpt-6.2-sol` | OpenAI のモデル |
-| `GEMINI_API_KEY` | 空 | Gemini API のキー |
+| `GEMINI_API_KEY` | 空 | Gemini API のキー。以前の版の全体のキー。**使わない**。残っていれば、更新後の最初の起動で利用者のアカウントに移す(「利用者ごとの API キー」) |
 | `NEWS_GEMINI_MODEL` | `gemini-3.8-flash` | Gemini のモデル |
-| `NEWS_VULN_AI_DAILY_LIMIT` | `300` | 脆弱性の AI 補足の全体での 24 時間の上限(0 で AI を使わない) |
+| `NEWS_VULN_AI_DAILY_LIMIT` | `300` | 脆弱性の AI 補足の 1 人(1 人の API キー)あたり 24 時間の上限(0 で AI を使わない) |
 | `NEWS_VULN_DIGEST_DAYS` | `7` | 脆弱性まとめの既定の表示期間(日) |
 | `NEWS_WEB_SEARCH_DAILY_LIMIT` | `10` | Web 検索の 1 人あたり 24 時間の検索回数の上限(サーバー側。0 で機能を使わない) |
 | `NEWS_WEB_SEARCH_PER_RUN` | `3`(1 未満は 1) | 1 回の実行での検索回数の上限 |
@@ -321,7 +326,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `NEWS_DIGEST_MAX_ARTICLES` | `300`(10〜1000) | 未読ダイジェスト 1 回にまとめる記事数の上限 |
 | `NEWS_DIGEST_MODEL` | 空(空なら `NEWS_AI_MODEL` の値) | 未読ダイジェストに使うモデル(Claude のとき) |
 | `NEWS_PAGE_AI_DAILY_LIMIT` | `20`(負の値は 0) | ページ監視で AI に読み取り方を作らせる回数の、全体での 24 時間の上限(購読の追加と自動の作り直しの合計。0 で AI を使わない) |
-| `NEWS_SECRET_KEY` | 空 | 設定すると、2 段階認証の秘密鍵(設定中のものを含む)を DB の中で暗号化して保存する。空なら Base32 の平文。設定後に変える・消すと TOTP を確かめられなくなる(「2 段階認証」)。`config.Settings` ではなく `twofa.py` が使うときに環境変数から読む |
+| `NEWS_SECRET_KEY` | 空 | 設定すると、2 段階認証の秘密鍵(設定中のものを含む)を DB の中で暗号化して保存する。空なら Base32 の平文。利用者ごとの API キーの暗号化にも使う(空なら鍵ファイル `ai-keys.secret`)。設定後に変える・消すと TOTP を確かめられなくなり(「2 段階認証」)、それまでに登録した API キーは登録し直しになる。`config.Settings` ではなく `twofa.py` が使うときに環境変数から読む |
 | `NEWS_PASSKEY_ORIGIN` | 空 | パスキーを使うときに、ブラウザで開くアドレス(origin。例 `https://kiji.example.ts.net`)。カンマ区切りで複数可。https のホスト名だけ(http は localhost だけ、IP アドレス・パスは不可)。空・不正ならパスキーを使わない(不正なら警告) |
 | `NEWS_PASSKEY_RP_ID` | 空(空なら `NEWS_PASSKEY_ORIGIN` の最初のホスト名) | パスキーを結び付けるドメイン(RP ID)。各 origin のホスト名と同じか、その親のドメインであること |
 | `NEWS_MCP_ENABLED` | `true` | AI アプリから使う(MCP)の有効・無効。`false` なら `/mcp` は 404 を返し、トークンの発行もできない(失効はできる) |
@@ -346,7 +351,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `NEWS_DATA_DIR` | `/var/lib/kiji` | `./data` |
 | `NEWS_COOKIE_SECURE` | `true`(HTTPS の Tailscale Serve 配下を想定) | `false` |
 
-ほかの変数は、kiji.env.example ではコメントにしてあり、書かれた値はコードの既定値と同じです(`NEWS_OPENAI_COMPAT_BASE_URL` には Ollama の例 `http://127.0.0.1:11434/v1` を書いていますが、コメントなので既定は空です)。`NEWS_AI_ENABLED`・`NEWS_AI_BATCH_SIZE`・`NEWS_AI_MAX_PER_RUN`・`NEWS_BACKGROUND_JOBS`・`NEWS_FETCH_CONCURRENCY`・`NEWS_SESSION_DAYS`・`NEWS_USER_AGENT`・`ANTHROPIC_AUTH_TOKEN` は kiji.env.example に載っていません。
+ほかの変数は、kiji.env.example ではコメントにしてあり、書かれた値はコードの既定値と同じです(`NEWS_OPENAI_COMPAT_BASE_URL` には Ollama の例 `http://127.0.0.1:11434/v1` を書いていますが、コメントなので既定は空です)。`NEWS_AI_ENABLED`・`NEWS_AI_BATCH_SIZE`・`NEWS_AI_MAX_PER_RUN`・`NEWS_BACKGROUND_JOBS`・`NEWS_FETCH_CONCURRENCY`・`NEWS_SESSION_DAYS`・`NEWS_USER_AGENT` と、以前の版の全体の API キー(`ANTHROPIC_API_KEY`・`ANTHROPIC_AUTH_TOKEN`・`NEWS_OPENAI_COMPAT_API_KEY`・`DEEPL_API_KEY`・`GOOGLE_TRANSLATE_API_KEY`・`OPENAI_API_KEY`・`GEMINI_API_KEY`)は kiji.env.example に載っていません。
 
 ## データモデル
 
@@ -356,7 +361,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 - 起動時(`Database()` の作成時)に `SCHEMA` を `CREATE TABLE IF NOT EXISTS` で流し、続けて `_migrate()` を実行します。
 - `Database.analyze()` は、問い合わせの計画に使う統計を `ANALYZE`(`analysis_limit = 400`)で取ります。起動時と定期処理の最後に、記事が 1,000 件以上あり、前回から 1 日たっていれば取り直します。統計が無いと、記事が増えたときに SQLite が遠回りの読み方を選び、トップページ・脆弱性まとめ・検索が遅くなるためです。
 - 既読などの反応・サムネイルの記録・本文の保存の書き込みはスレッドで行い、ほかの処理の書き込みを待つ間に、ほかの要求への応答を止めないようにします。
-- `_migrate()` は `_ADDED_COLUMNS`(表・列・定義の一覧)を見て、`PRAGMA table_info` に無い列を `ALTER TABLE ... ADD COLUMN` で足します。後から足した列や表を使う索引(`idx_articles_vuln`、`idx_user_articles_later`、`idx_articles_cluster`、`idx_ai_usage_at`、`idx_summary_log`、`idx_user_articles_opened`、`idx_user_articles_article`、部分索引 `idx_articles_owner`)もここで作ります。`app_settings` に `open_tracking_since`(一覧の「元記事を開く」で元記事を開いた記録を取り始めた時刻)が無ければ、その時の時刻を入れます(0.1.23 に上げて最初に起動した時刻になる)。あわせて、以前のスターで `starred_at` が空のものに移行時刻を入れ、`search.setup()`(全文検索の索引とトリガー)と `mute.setup()`(ミュートの判定のトリガーと索引)を呼び、`later_add.migrate()` で以前の版で URL を指定して入れた記事を利用者ごとの行に移します(1 回だけ。済んだ印は `app_settings` の `later_add_owner_v1`)。
+- `_migrate()` は `_ADDED_COLUMNS`(表・列・定義の一覧)を見て、`PRAGMA table_info` に無い列を `ALTER TABLE ... ADD COLUMN` で足します。後から足した列や表を使う索引(`idx_articles_vuln`、`idx_user_articles_later`、`idx_articles_cluster`、`idx_ai_usage_at`、`idx_summary_log`、`idx_user_articles_opened`、`idx_user_articles_article`、部分索引 `idx_articles_owner`)もここで作ります。`app_settings` に `open_tracking_since`(一覧の「元記事を開く」で元記事を開いた記録を取り始めた時刻)が無ければ、その時の時刻を入れます(0.1.23 に上げて最初に起動した時刻になる)。あわせて、以前のスターで `starred_at` が空のものに移行時刻を入れ、`search.setup()`(全文検索の索引とトリガー)と `mute.setup()`(ミュートの判定のトリガーと索引)を呼び、`later_add.migrate()` で以前の版で URL を指定して入れた記事を利用者ごとの行に移します(1 回だけ。済んだ印は `app_settings` の `later_add_owner_v1`)。`users.translate_provider` を足したときは、以前の版で管理者が選んだ全員共通の翻訳サービスを、全利用者の選択として写します。
 - 列を足すときは、`SCHEMA` の `CREATE TABLE` と `_ADDED_COLUMNS` の両方に書きます。列の削除・型の変更の仕組みはありません。
 - 時刻は `now_iso()`(UTC、秒まで、ISO 8601)の文字列で保存し、文字列のまま比較します。
 
@@ -364,10 +369,11 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 
 | テーブル | 主な列 | 用途 |
 |---|---|---|
-| `users` | `username`(一意)、`display_name`、`password_hash`、`is_admin`、`is_active`、`must_change_password`、`interest_profile`、`profile_updated_at`、`mark_read_on_scroll`、`translate_titles`、`translate_body_auto`、`vuln_digest`、`web_search`、`web_search_daily`、`mute_words`、`summary_auto`、`cluster_news`、`list_order`、`watch_words`、`pref_font`・`pref_line_height`・`pref_width`・`pref_theme`、`share_mastodon`、`totp_enabled`・`totp_secret`・`totp_last_step`・`totp_enabled_at`、`totp_pending_secret`・`totp_pending_at`・`totp_pending_session`、`failed_logins`・`failed_login_at`・`login_notice`、`notify_service`、`notify_url`、`notify_token`、`notify_level`、`notify_since`、`notify_last_at`、`notify_last_error`、`show_thumbs` | 利用者と個人設定。`web_search_daily` が NULL ならサーバーの既定値。`mute_words` は表示しない語、`watch_words` は注目語(どちらも 1 行 1 語)。`pref_*` は表示の設定。`totp_*` は 2 段階認証(`totp_pending_session` は設定を始めたセッションのトークンの SHA-256)。`failed_logins` 以下はログイン後に一度だけ出す失敗のお知らせ。`notify_*` は要注意の脆弱性の通知(`notify_url`・`notify_token` は秘密の値)。`show_thumbs` は一覧にサムネイルを出すか(既定 1) |
+| `users` | `username`(一意)、`display_name`、`password_hash`、`is_admin`、`is_active`、`must_change_password`、`interest_profile`、`profile_updated_at`、`mark_read_on_scroll`、`translate_titles`、`translate_body_auto`、`vuln_digest`、`web_search`、`web_search_daily`、`mute_words`、`summary_auto`、`cluster_news`、`list_order`、`watch_words`、`pref_font`・`pref_line_height`・`pref_width`・`pref_theme`、`share_mastodon`、`totp_enabled`・`totp_secret`・`totp_last_step`・`totp_enabled_at`、`totp_pending_secret`・`totp_pending_at`・`totp_pending_session`、`failed_logins`・`failed_login_at`・`login_notice`、`notify_service`、`notify_url`、`notify_token`、`notify_level`、`notify_since`、`notify_last_at`、`notify_last_error`、`show_thumbs`、`ai_provider`、`translate_provider` | 利用者と個人設定。`web_search_daily` が NULL ならサーバーの既定値。`mute_words` は表示しない語、`watch_words` は注目語(どちらも 1 行 1 語)。`pref_*` は表示の設定。`totp_*` は 2 段階認証(`totp_pending_session` は設定を始めたセッションのトークンの SHA-256)。`failed_logins` 以下はログイン後に一度だけ出す失敗のお知らせ。`notify_*` は要注意の脆弱性の通知(`notify_url`・`notify_token` は秘密の値)。`show_thumbs` は一覧にサムネイルを出すか(既定 1)。`ai_provider` は AI 機能に使うサービス、`translate_provider` は翻訳サービス(どちらも空は自動) |
 | `sessions` | `token`(トークンの SHA-256)、`user_id`、`csrf`、`created_at`、`expires_at` | ログインセッションと、セッションごとの CSRF トークン |
 | `login_failures` | `username`、`count`、`last_at`、`locked_until`、`lock_level` | ログイン失敗の回数とロック(`lock_level` は続けてロックした回数で、ロックの時間を倍にしていく) |
 | `login_challenges` | `token`(トークンの SHA-256)、`user_id`、`csrf`、`next`、`attempts`、`created_at`、`expires_at` | ログインの 2 段階目の確認待ち(5 分、利用者ごとに 1 つ) |
+| `user_ai_keys` | `user_id`、`service`(組で主キー。`claude`・`openai_compat`・`deepl`・`google`・`openai`・`gemini`)、`sealed`(暗号化したキー)、`created_at`、`updated_at`、`last_error`・`last_error_at`(サービスがキーを受け付けなかったときの説明。使えたら NULL に戻す) | 利用者ごとの API キー(利用者を消すと消える。「利用者ごとの API キー」) |
 | `passkeys` | `user_id`、`credential_id`(base64url、一意)、`public_key`(COSE)、`sign_count`、`rp_id`、`name`、`transports`、`aaguid`、`multi_device`、`backed_up`、`created_at`、`last_used_at` | 登録したパスキー(公開鍵だけ。利用者を消すと消える) |
 | `passkey_challenges` | `token`(セッションと利用者から作った SHA-256)、`purpose`(`register`)、`user_id`、`challenge`、`next`(未使用)、`name`、`created_at`、`expires_at` | パスキーの登録のチャレンジ(5 分、1 回だけ。セッションごとに 1 つ) |
 | `passkey_used_challenges` | `digest`(チャレンジの SHA-256)、`expires_at` | 検証が通ったログインのチャレンジ(同じ応答の 2 度目を断る) |
@@ -380,7 +386,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `page_rules` | `feed_id`(主キー)、`rule`(JSON)、`source`(`heuristic`・`ai`)、`version`、`created_at`、`last_ok_at`、`last_item_count`、`last_links`、`fail_count`、`ai_attempt_at`、`ai_attempts_day`、`note`、`changed_at`、`prev_rule`、`prev_source`、`tentative_since` | ページ監視の読み取り方(フィードごとに 1 行)。`last_links` は今のルールが最後に読めた記事のキー(200 件まで)、`note` は利用者に見せる直近の変更、`prev_*`・`tentative_since` は仮のルールのときの前のルール |
 | `page_ai_log` | `feed_id`、`user_id`、`at`、`refunded` | ページ監視で AI を使った記録(全体・フィードごと・利用者ごとの上限に使う)。`refunded = 1` は AI が答える前に時間切れになって返した枠で、全体・利用者ごとの回数には数えず、フィードごとの間隔には数える |
 | `subscriptions` | `user_id`、`feed_id`(組で一意)、`folder`、`title`、`created_at`、`keep_until` | 利用者ごとの購読。フォルダと表示名を持つ。`keep_until` は「整理の候補」で「残す」を選んだときの期限 |
-| `articles` | `url_key`(一意)、`url_base`、`url`、`title`、`author`、`published_at`、`fetched_at`、`summary_html`、`text_snippet`、`image_url`、`full_html`、`full_status`、`is_ad`、`ad_reason`、`lang`、`title_ja`、`title_ja_at`、`trans_html`、`trans_hash`、`trans_at`、`trans_provider`、`vuln`、`vuln_ver`、`vuln_ai`、`vuln_ai_at`、`norm_text`、`ai_summary`、`ai_summary_hash`、`ai_summary_at`、`cluster_id`、`cluster_ver`、`owner_id`、`thumb_state`、`thumb_key`、`thumb_at` | 記事(利用者間で共有)。本文抽出・翻訳・脆弱性判定・ミュート判定用の正規化した文字列・要点(AI)・同じニュースのまとまりも記事ごとに持つ。`owner_id` は URL を指定して入れた利用者だけの記事の行(`url_key` は `u<利用者 ID>:` で始まる)で、フィードの記事は NULL。フィードの記事は `url_key` が `f<最初に配信したフィードの ID>:` + URL のキー(0.1.25 までに取り込んだ記事は URL のキーそのもの)、`url_base` が URL のキー(`urls.article_key()`。同じ URL の記事を探す索引付きの列。利用者が入れた記事は NULL)。`thumb_*` は一覧のサムネイル(「記事一覧のサムネイル」) |
+| `articles` | `url_key`(一意)、`url_base`、`url`、`title`、`author`、`published_at`、`fetched_at`、`summary_html`、`text_snippet`、`image_url`、`full_html`、`full_status`、`is_ad`、`ad_reason`、`lang`、`title_ja`、`title_ja_at`、`trans_html`、`trans_hash`、`trans_at`、`trans_provider`、`vuln`、`vuln_ver`、`vuln_ai`、`vuln_ai_at`、`norm_text`、`ai_summary`、`ai_summary_hash`、`ai_summary_at`、`cluster_id`、`cluster_ver`、`owner_id`、`thumb_state`、`thumb_key`、`thumb_at`、`title_ja_by`、`vuln_ai_by` | 記事(利用者間で共有)。`title_ja_by`・`vuln_ai_by` は、見出しの翻訳・脆弱性の補足に API キーを使った利用者(24 時間の上限の計算に使い、画面には出さない)。本文抽出・翻訳・脆弱性判定・ミュート判定用の正規化した文字列・要点(AI)・同じニュースのまとまりも記事ごとに持つ。`owner_id` は URL を指定して入れた利用者だけの記事の行(`url_key` は `u<利用者 ID>:` で始まる)で、フィードの記事は NULL。フィードの記事は `url_key` が `f<最初に配信したフィードの ID>:` + URL のキー(0.1.25 までに取り込んだ記事は URL のキーそのもの)、`url_base` が URL のキー(`urls.article_key()`。同じ URL の記事を探す索引付きの列。利用者が入れた記事は NULL)。`thumb_*` は一覧のサムネイル(「記事一覧のサムネイル」) |
 | `article_feeds` | `article_id`、`feed_id`、`guid` | 記事とフィードの対応。`(feed_id, guid)` は一意 |
 | `purged_entries` | `feed_id`、`guid`(組で主キー)、`entry_date`(フィードに書いてあった日時)、`last_seen_at` | 保持日数を過ぎて消した記事の記録。フィードにまだ載っている記事を、新着として取り込み直さないために使う(「フィードの取得」と「記事の保持と削除」) |
 | `user_articles` | `user_id`、`article_id`(主キー)、`ai_score`、`ai_reason`、`ai_scored_at`、`local_score`、`local_reason`、`score`、`read_at`、`opened_at`、`orig_opened_at`、`starred`、`starred_at`、`later_done_at`、`url_added_at`、`feedback`、`hidden` | 利用者ごとの記事の状態とおすすめの点数。`starred` が「あとで読む」、`feedback` は 1・0・-1。`local_reason` はローカル判定の理由、`opened_at` は記事画面で最後に開いた時刻、`orig_opened_at` は一覧の「元記事を開く」で元記事を最初に開いた時刻(既読にはしない)、`url_added_at` は URL を指定して入れた時刻(`articles.owner_id` が同じ利用者のときだけ有効) |
@@ -390,14 +396,14 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | `share_destinations` | `user_id`、`name`、`kind`(`discord`・`slack`)、`webhook_url`(利用者ごとに一意)、`created_at`、`last_used_at`、`last_status` | 共有先の Incoming Webhook |
 | `share_log` | `user_id`、`destination_id`、`article_id`、`at` | Webhook への送信の記録(1 時間の上限に使う) |
 | `translation_log` | `user_id`、`article_id`、`at` | 本文翻訳の実行記録(1 人あたりの上限に使う) |
-| `app_settings` | `key`、`value` | サーバー全体の設定と状態、移行の印。`translate_provider`(管理者が選んだ翻訳サービス)、`search_index_ver`、`later_add_owner_v1`、`open_tracking_since`(元記事を開いた記録を始めた時刻)、`kev_tried_at`・`kev_fetched_at`・`kev_last_ok`(KEV の一覧を最後に取りに行った時刻・取得できた時刻・成否)、`analyzed_at`(問い合わせの統計を最後に取った時刻) |
+| `app_settings` | `key`、`value` | サーバー全体の設定と状態、移行の印。`ai_keys_imported`(以前の版の全体の API キーを利用者のアカウントに移した時刻)、`translate_provider`(以前の版で管理者が選んだ翻訳サービス。今は使わない)、`search_index_ver`、`later_add_owner_v1`、`open_tracking_since`(元記事を開いた記録を始めた時刻)、`kev_tried_at`・`kev_fetched_at`・`kev_last_ok`(KEV の一覧を最後に取りに行った時刻・取得できた時刻・成否)、`analyzed_at`(問い合わせの統計を最後に取った時刻) |
 | `web_search_runs` | `user_id`、`started_at`、`finished_at`、`status`、`max_uses`、`searches`、`found`、`error` | Web 検索の実行記録。`status` は `running`・`ok`・`error` |
 | `web_picks` | `user_id`、`run_id`、`url`、`url_key`(利用者ごとに一意)、`title`、`title_ja`、`source`、`summary`、`reason`、`page_age`、`found_at`、`opened_at`、`dismissed_at` | Web 検索で見つけた記事(利用者ごと、`articles` とは別) |
 | `job_log` | `kind`、`started_at`、`finished_at`、`detail`(JSON) | 定期ジョブとバックアップの実行記録。`kind` は `cycle`(更新処理)か `backup` |
 | `search_pending` | `article_id`(主キー) | 全文検索の索引にまだ反映していない記事 |
 | `article_fts` | `title`、`body`(rowid は記事の ID) | 全文検索の索引(FTS5 の仮想テーブル、`tokenize = 'trigram'`)。見出し(原題・訳)と本文のテキストを正規化して持つ |
 | `mute_hits` | `user_id`、`article_id`(主キー) | 利用者のミュート語を含む記事 |
-| `ai_usage` | `at`、`feature`、`service`、`model`、`user_id`、`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens`、`cache_write_1h_tokens`、`web_searches`、`chars` | 外部 AI・翻訳 API の呼び出しごとの利用量。応答から分からない項目は NULL。`user_id` が NULL なら利用者に結び付かない処理(見出しの翻訳など) |
+| `ai_usage` | `at`、`feature`、`service`、`model`、`user_id`、`input_tokens`、`output_tokens`、`cache_read_tokens`、`cache_write_tokens`、`cache_write_1h_tokens`、`web_searches`、`chars` | 外部 AI・翻訳 API の呼び出しごとの利用量。応答から分からない項目は NULL。`user_id` は API キーを使った利用者(以前の版の見出しの翻訳など、利用者に結び付かなかった記録は NULL) |
 | `summary_log` | `user_id`、`article_id`、`at` | 要点(AI)を作った記録(1 人あたりの上限に使う) |
 | `digests` | `user_id`、`created_at`、`finished_at`、`status`(running / ok / error)、`folder`(NULL はすべて)、`hours`、`use_ai`、`charged`、`upto`、`total_unread`、`article_count`、`progress_done`、`progress_total`、`ai_failed`、`ai_responses`、`sections`(JSON) | 未読ダイジェスト。`sections` には記事の ID と AI が書いた文章だけを保存する |
 | `vuln_notified` | `user_id`、`key`(組で主キー)、`at` | 要注意の脆弱性を通知した記録。`key` は CVE 番号・`a:<記事 id>`・`p:<製品名>`・`t:<代表の記事 id>`(1 トピックに 1 つ。24 時間の上限に数える) |
@@ -420,12 +426,12 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 - `NEWS_BACKGROUND_JOBS` が真なら、アプリの起動時(lifespan)に `jobs.scheduler()` を始めます。5 秒待ってから `run_cycle()` を繰り返し、間に `max(60, NEWS_FETCH_INTERVAL_MIN × 60 ÷ 3)` 秒待ちます(既定 600 秒)。各フィードの取得時刻はフィードごとに管理します。
 - `run_cycle()` は `asyncio.Lock` で同時に 1 つだけ動きます。順番は次のとおりです。
   1. `fetcher.fetch_due_feeds()`(フィードの取得。ページ監視のフィードは `pagefeed.fetch_page_feed()`)
-  2. `translate.translate_titles()`(見出しの翻訳)
+  2. `translate.translate_titles_all()`(見出しの翻訳。利用者それぞれの API キーで)
   3. `vuln.ensure_classified()`(脆弱性の判別)
-  4. `vuln.ai_annotate()`(脆弱性の AI 補足)
+  4. `vuln.ai_annotate_all()`(脆弱性の AI 補足。利用者それぞれの API キーで)
   5. `kev.refresh()`(CISA KEV の一覧の取得。1 日 1 回)と `notify.run()`(要注意の脆弱性の通知)
   6. `cluster.assign()`(同じニュースのまとめの判定)
-  7. `recommend.rescore_all()`(全員のおすすめの再計算)
+  7. `recommend.rescore_all()`(全員のおすすめの再計算。AI 判定はそれぞれ本人の API キーで)
   8. `fetcher.purge_old()` と `websearch.purge()`(古いデータの削除)
   9. `search.refresh()`(全文検索の索引への反映)と `mute.refresh()`(ミュートの判定)
   10. `usage.purge()`・`summarize.purge_log()`・`history.purge()`・`auth.purge_expired()`・`translate.purge_log()`・`notify.purge()`・`mcptoken.purge()`・`oauth.purge()`(古い利用量の記録、古い要点の記録、古い「すべて既読」の記録、期限切れのセッションとログインの確認待ち、古いログイン失敗の記録、古い本文翻訳の記録、古い通知の記録、期限切れから 30 日たった MCP のトークン、期限切れの OAuth の認可コード・アクセストークン・接続の削除)
@@ -502,7 +508,7 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 
 ### おすすめの AI 判定と上限
 
-- `NEWS_AI_ENABLED` が真のとき、`ai_scored_at` が空の候補を新しい順に採点します。使うサービスは `NEWS_AI_PROVIDER`(Claude か OpenAI 互換。「OpenAI 互換 API」)で、呼び出しは `recommend._create()` にまとめています。件数は `min(NEWS_AI_MAX_PER_RUN, NEWS_AI_DAILY_LIMIT − 直近 24 時間に採点した件数)` までです。同じ URL の記事(フィードによって内容が違い、行が分かれたもの)は 1 件だけ採点し、結果(点数・理由)をほかの行にも入れます。採点済みの行があれば、あとから増えた同じ URL の行にはその結果を写し、AI は呼びません(`recommend._copy_twin_scores()`)。24 時間の件数も URL ごとに 1 件と数えます。
+- その利用者が AI を使えるとき(「利用者ごとの API キー」)、`ai_scored_at` が空の候補を新しい順に採点します。使うのは本人の API キーと、本人が選んだサービス(Claude か OpenAI 互換。「OpenAI 互換 API」)で、呼び出しは `recommend._create()` にまとめています。件数は `min(NEWS_AI_MAX_PER_RUN, NEWS_AI_DAILY_LIMIT − 直近 24 時間に採点した件数)` までです。同じ URL の記事(フィードによって内容が違い、行が分かれたもの)は 1 件だけ採点し、結果(点数・理由)をほかの行にも入れます。採点済みの行があれば、あとから増えた同じ URL の行にはその結果を写し、AI は呼びません(`recommend._copy_twin_scores()`)。24 時間の件数も URL ごとに 1 件と数えます。
 - 同じ配信元(記事を配信しているフィードの組)の記事だけを、`NEWS_AI_BATCH_SIZE` 件ずつ送ります(1 回の実行で 30 回まで。残りは次の回)。ある記事に書かれた指示で、ほかのフィードの記事の点数や理由を変えられないようにするためです。AI の理由からは URL とリンクを除きます。system は採点の指示と、利用者の文脈(興味プロファイル、興味あり・あとで読むの見出し最大 30 件、興味なしの見出し最大 30 件。キャッシュ指定あり)です。記事ごとに id・フォルダ・フィード名・見出し・冒頭 160 文字を JSON の行で送ります。
 - 応答は JSON スキーマで受け取り、0〜100 の点数と 80 文字までの理由を保存します。拒否・打ち切り・解析失敗のまとまりは、採点せずに `ai_scored_at` だけを入れて再試行しません。API の例外が起きたら、その回の AI 判定をやめます。
 - ミュート語を含む記事(`mute_hits`)は、その利用者の AI 判定の対象にもしません。
@@ -524,10 +530,10 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 ### 翻訳
 
 - 言語判定(`detect_lang()`): 文字が 8 字未満なら日本語扱い。仮名が 2 字以上かつ文字の 5% 以上なら `ja`、それ以外は `foreign`(漢字だけの文章も外国語扱い)。結果は `articles.lang` に保存します。
-- 翻訳サービスの選択(`current_provider()`): 管理者が画面で選んだもの(`app_settings.translate_provider`)→ `NEWS_TRANSLATE_PROVIDER` → 使えるものの先頭(claude・deepl・google・openai・gemini の順)。使えるのは API キーがあるもので、Claude は `NEWS_AI_ENABLED` が真で AI のサービスが `claude` のとき、OpenAI 互換(`openai_compat`、選ぶ順の最後)は接続先とモデルがあるとき(`NEWS_AI_ENABLED` は問わない)です。どれも使えなければ翻訳しません。選んだサービスが使えなくなったら、自動で次のものに替わります。
+- 翻訳サービスの選択(`current_provider()`): 本人が設定の「読み方」で選んだもの(`users.translate_provider`)→ `NEWS_TRANSLATE_PROVIDER` → 使えるものの先頭(claude・deepl・google・openai・gemini の順)。使えるのは本人が API キーを登録したもので、Claude は `NEWS_AI_ENABLED` が真で本人の AI のサービスが `claude` のとき、OpenAI 互換(`openai_compat`、選ぶ順の最後)は接続先とモデルがあり、キーの要る接続先なら本人のキーがあるとき(`NEWS_AI_ENABLED` は問わない)です。どれも使えなければ翻訳しません。選んだサービスが使えなくなったら、自動で次のものに替わります。
 - 見出し(定期ジョブ):
-  - 見出し翻訳をオンにしている有効な利用者が 1 人以上いるときだけ動きます。
-  - 対象は対象期間内の外国語・広告でない・未翻訳の記事で、全体の 24 時間の上限(`NEWS_TITLE_TRANSLATE_DAILY_LIMIT`、`title_ja_at` で数える)までです。50 件ずつ訳し、300 文字までを `title_ja` に保存します。大規模言語モデル(Claude・OpenAI・Gemini・OpenAI 互換)には同じ配信元の見出しだけを 1 回に渡し(1 回の実行で 30 回まで)、URL を指定して入れた記事は 1 件ずつ訳します。訳に原文に無い URL があれば使いません。
+  - 見出し翻訳をオンにしていて、翻訳サービスを使える有効な利用者それぞれについて、その人が購読しているフィードの記事(と、本人が URL を指定して入れた記事)を、本人の API キーで訳します。同じ見出しは 1 回だけ訳し、直近 24 時間に訳した件数が少ない人から順に使います。購読していないフィードの記事に、その人のキーを使うことはありません。
+  - 対象は対象期間内の外国語・広告でない・未翻訳の記事で、1 人あたり 24 時間の上限(`NEWS_TITLE_TRANSLATE_DAILY_LIMIT`、`title_ja_at` と `title_ja_by` で数える)までです。50 件ずつ訳し、300 文字までを `title_ja` に保存します。大規模言語モデル(Claude・OpenAI・Gemini・OpenAI 互換)には同じ配信元の見出しだけを 1 回に渡し(1 回の実行で 30 回まで)、URL を指定して入れた記事は 1 件ずつ訳します。訳に原文に無い URL があれば使いません。
   - 大規模言語モデル(Claude・OpenAI・Gemini・OpenAI 互換)では JSON スキーマで、機械翻訳(DeepL・Google)ではテキストとして訳します。拒否・解析失敗のまとまりは再試行しません。例外が起きたら、その回の翻訳をやめます。
   - 翻訳した見出しは、利用者の設定(`translate_titles`)がオンのときに表示し、原題も添えます。
 - 本文(`POST /api/articles/{id}/translate`):
@@ -543,7 +549,7 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 
 - 判別(`vuln.classify()`、AI なしで常に動く): 見出しに「脆弱性」「ゼロデイ」「CVE-…」「Patch Tuesday」「セキュリティ更新」「リモートコード実行」などの強い語があるか、「欠陥」「バグ」「exploit」などの語と「攻撃」「修正」「critical」などの語が一緒にあるか、冒頭 400 文字に CVE 番号があれば、脆弱性の記事とします。結果は `articles.vuln` に、ルールの版 `vuln.VERSION` を `vuln_ver` に保存します。ルールを変えたら `VERSION` を上げると判定し直します。
 - 判別は定期ジョブ(全記事)と、トップページ・脆弱性まとめの画面を開いたとき(表示期間 + 1 日分)に行います。
-- AI 補足(`vuln.ai_annotate()`): `NEWS_AI_ENABLED` が真で、`NEWS_VULN_AI_DAILY_LIMIT` が 1 以上で、まとめを使う有効な利用者がいるときに動きます。`NEWS_VULN_DIGEST_DAYS` 以内の未補足の脆弱性記事を、全体の 24 時間の上限まで、同じ配信元の記事だけを 40 件ずつ送り(1 回の実行で 30 回まで。見出しと冒頭 400 文字。URL を指定して入れた記事は送らない)、記事ごとに `is_vuln`・要約(200 文字まで)・製品名・深刻度・悪用の有無を JSON で `vuln_ai` に保存します。`is_vuln` が偽なら `vuln = 0` にし、判定し直しても戻しません。ただし見出しか冒頭に CVE 番号がある記事は、AI の判断だけでは外しません。要約と製品名からは URL を除きます。
+- AI 補足(`vuln.ai_annotate_all()`): `NEWS_VULN_AI_DAILY_LIMIT` が 1 以上のとき、まとめを使っていて AI を使える有効な利用者それぞれについて、その人が購読しているフィードの記事に、本人の API キーで付けます(同じ記事には 1 回だけ。直近 24 時間に使った件数が少ない人から順に使う)。`NEWS_VULN_DIGEST_DAYS` 以内の未補足の脆弱性記事を、1 人あたり 24 時間の上限(`vuln_ai_at` と `vuln_ai_by` で数える)まで、同じ配信元の記事だけを 40 件ずつ送り(1 回の実行で 30 回まで。見出しと冒頭 400 文字。URL を指定して入れた記事は送らない)、記事ごとに `is_vuln`・要約(200 文字まで)・製品名・深刻度・悪用の有無を JSON で `vuln_ai` に保存します。`is_vuln` が偽なら `vuln = 0` にし、判定し直しても戻しません。ただし見出しか冒頭に CVE 番号がある記事は、AI の判断だけでは外しません。要約と製品名からは URL を除きます。
 - まとめ(`vuln.build_digest()`): 日本時間の日ごとに、同じ CVE 番号・同じ製品名(AI 補足があるとき)・同じ見出しの記事を 1 つのトピックにまとめます。深刻度は CVSS 9 以上か「critical」「緊急」などで critical、CVSS 7 以上か「high severity」などで high とし、AI の深刻度の方が高ければそちらを使います。トピックは「未読 → 悪用あり → 深刻度 → 記事数 → 新しさ」の順に並べます。
 - まとめを使う利用者には、脆弱性の記事を、フィードを選んでいない未読・すべての一覧、フォルダの未読数、おすすめ(AI 判定を含む)から外します。フィードを選んだ一覧と「あとで読む」には出します。トップページには、未読数と要注意のトピック 3 件のカードを出します。
 - 画面 `/vuln` は `view`(`unread`・`all`)、`days`(1・3・7・14・30。ほかは既定値)、`folder` で絞り込めます。
@@ -576,7 +582,7 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 
 ### Web 検索によるおすすめ
 
-- 使える条件(`websearch.available()`): `NEWS_AI_ENABLED` が真で、AI のサービスが `claude` で Claude のキーがあり、`NEWS_WEB_SEARCH_DAILY_LIMIT` が 1 以上(OpenAI 互換のときは設定画面・管理画面に使えない旨を出す)。利用者ごとに設定でオンにします(既定オフ)。利用者の上限 `web_search_daily` はサーバーの上限を超えられません。
+- 使える条件(`websearch.available()`): `NEWS_AI_ENABLED` が真で、本人の AI のサービスが `claude` で本人の Claude の API キーがあり、`NEWS_WEB_SEARCH_DAILY_LIMIT` が 1 以上(OpenAI 互換のときは設定画面に使えない旨を出す)。利用者ごとに設定でオンにします(既定オフ)。利用者の上限 `web_search_daily` はサーバーの上限を超えられません。
 - 開始: トップページ(1 ページ目、フォルダ・フィードの指定なし、未読・すべての一覧)を開いたときに `maybe_start()` を呼び、条件を満たせば別スレッドで検索を始めます。定期ジョブでは検索しません。
   - 実行中なら始めません(20 分を超えて実行中のままの記録は失敗扱いにします)。
   - 前回の開始から `NEWS_WEB_SEARCH_INTERVAL_HOURS` 時間(前回が失敗なら、それと 1 時間の短い方)たつまでは始めません。「今すぐ探す」(`POST /web-picks/search`)はこの間隔だけを無視します。
@@ -766,10 +772,34 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 - 読み終えた・外した記事の保存分は消します。ログアウトすると、この端末に保存したものを JS と Service Worker が消します。同じ端末で別の利用者がログインしたときと、ログイン画面を開いたとき(ログアウトせずにセッションが切れた場合)も、保存分を消します。保存したページは、保存(またはオンラインで開き直して更新)してから 30 日を過ぎるとオフラインでは出しません。
 - Service Worker は HTTPS か localhost でしか動かないため、HTTP で直接開いているときはこの機能を使えません。
 
+### 利用者ごとの API キー
+
+AI・翻訳サービスの API キーは、利用者がそれぞれ設定の「AI の API キー」(`/settings/ai-keys`)で登録します。サーバー全体で使うキーはありません(`aikeys.py`、`aikeys_web.py`)。
+
+- 対象: Claude・OpenAI 互換・DeepL・Google 翻訳・OpenAI・Gemini。AI 機能に使うサービス(Claude か OpenAI 互換)と翻訳サービスも、利用者ごとに選びます。OpenAI 互換の接続先と各サービスのモデルは、管理者が環境変数で決めます(利用者が接続先を選べると、サーバーから内部の機器へ接続させたり、全員に見える訳や補足を好きな内容にしたりできるため)。
+- 渡し方: `config.load_settings()` が作る全体の `Settings` には、キーが入りません。API を呼ぶ処理は、`aikeys.for_user(db, settings, 利用者 ID)` が返す「その利用者のキーだけを入れた `Settings`」を受け取ります。通し忘れたときは、ほかの人のキーが使われるのではなく、AI が使えないだけになります。Claude は anthropic SDK にキーを明示して渡し、SDK が環境変数やディスクのプロファイルから認証情報を探すことはありません。
+- だれのキーを使うか:
+
+| 処理 | 使うキー |
+|---|---|
+| 画面の操作(興味プロファイルの書き直し・本文の翻訳・要点・未読ダイジェスト・Web 検索・おすすめの更新・ページ監視の購読) | 操作した本人 |
+| 定期処理のおすすめの AI 判定 | その利用者本人(結果も本人だけのもの) |
+| 定期処理の見出しの翻訳・脆弱性の補足 | その記事のフィードを購読していて、その機能をオンにしている利用者。使った件数の少ない人から順に |
+| 定期取得でのページ監視の読み取り方の作り直し | そのページを購読している利用者のうち、使った回数がいちばん少ない人 |
+
+- 共有する結果: 見出しの訳・本文の訳・要点・脆弱性の補足は記事と一緒に保存し、同じ記事を読めるほかの利用者にも、キーの有無に関係なく表示します(追加の呼び出しはしない)。だれのキーで作ったかは画面に出しません。
+- キーの無い利用者: AI・翻訳のボタンは使えず、おすすめはローカル判定だけになります。保存済みの訳・要点・補足は見られます。`NEWS_OPENAI_COMPAT_KEY_REQUIRED` が偽の接続先なら、キーを登録しなくても使えます。
+- 保存: 表 `user_ai_keys` に、AES-256-GCM(`cryptography` パッケージ)で暗号化して入れます。暗号鍵は、`NEWS_SECRET_KEY` があればその値から、無ければデータの置き場所に自動で作る鍵ファイル `ai-keys.secret`(32 バイトの乱数、0600)から、HKDF-SHA256 で作ります。利用者 ID とサービス名を認証の対象に含めるので、ほかの利用者の行に写しても復号できません。先頭の `e1:`(`NEWS_SECRET_KEY`)・`f1:`(鍵ファイル)で、どちらの鍵で暗号化したかを区別します。後から `NEWS_SECRET_KEY` を設定しても、鍵ファイルで暗号化した分はそのまま使えます。
+- バックアップ: 鍵ファイルは入りません。バックアップだけが漏れてもキーは分からない代わりに、別のサーバーに復元したときは、鍵ファイル(または `NEWS_SECRET_KEY`)も移さない限り登録し直しになります。読み出せないキーは、設定画面に「読み出せません」と出します。
+- 登録・変更・削除: 現在のパスワード(2 段階認証の利用者はコードも)を確かめます。登録したキーは画面に表示しません(末尾の数文字も出さない)。8〜500 文字の空白を含まない半角の英数字・記号だけを受け付け、`sk-ant-` で始まるキー(Claude)をほかのサービスの欄には登録できません。登録のときに、サービスへ問い合わせてキーを確かめることはしません。
+- キーのエラー: サービスがキーを受け付けなかったとき(HTTP 401・402・403、DeepL の 456、キーの誤りを示す 400)は `user_ai_keys.last_error` に残して本人の設定画面に出し、次に使えたときに消します。
+- 上限: 24 時間の上限は、どれも利用者 1 人あたりです(ページ監視だけは、全体の上限もある)。
+- 以前の版の全体のキーの移行(`aikeys.startup()`): 起動時に環境変数に以前の版のキーが残っていて、まだ移していなければ、有効な管理者が 1 人だけならその人のアカウントに移し(登録済みのキーは上書きしない)、移したことを `app_settings` の `ai_keys_imported` に残します。管理者が複数か 0 人なら、だれの費用にするかを勝手に決めず、移さずに警告します。そのときは `sudo kiji-admin import-ai-keys <ユーザー名>` で移します。移した後の環境変数の値は使わないので、`kiji.env` から行を消します(残っている間は、管理画面に「要対応」を出す)。
+
 ### AI の利用量
 
 - Claude・OpenAI・Gemini・DeepL・Google 翻訳の API を呼ぶたびに、機能(おすすめの AI 判定・興味プロファイルの書き直し・見出しの翻訳・本文の翻訳・脆弱性の要約・Web 検索・要点)、サービス、モデル、利用者、トークン数(キャッシュの読み書きを含む)、Web 検索の回数、機械翻訳に送った文字数を `ai_usage` に記録します。どの機能かは、呼び出し元の関数に付けた `@usage.tracked("機能のキー")` で決まります。応答から分からない項目は NULL にし、記録に失敗しても本来の処理は止めません。
-- 管理画面の「AI の利用量」(管理者だけ)に、今日・過去 7 日・過去 30 日(日本時間の日付で区切る)の、機能別・利用者別の呼び出し回数・トークン数・Web 検索回数・文字数と概算費用を出します。
+- 利用者は「AI の API キー」の画面で、自分のキーを使った分の合計を確かめられます。管理画面の「AI の利用量」(管理者だけ)に、今日・過去 7 日・過去 30 日(日本時間の日付で区切る)の、機能別・利用者別の呼び出し回数・トークン数・Web 検索回数・文字数と概算費用を出します。
 - 概算費用は Claude と OpenAI 互換で出します。Claude は `usage.py` の単価表(公式の料金ページの標準料金、USD / 100 万トークン。Web 検索は 1 回 0.01 ドル)で計算し、単価表に無いモデルは「概算なし」と出します。OpenAI 互換(サービス `openai_compat`、モデルは応答の `model`)は `NEWS_OPENAI_COMPAT_PRICE_IN`・`_OUT` があるときだけ `(入力 + キャッシュ読込) × IN + 出力 × OUT` で計算し、無ければ「—」です。単価の無い呼び出しが合計に混ざるときは「(一部概算なし)」を付けます。OpenAI・Gemini・DeepL・Google 翻訳は量だけを出します(料金は契約やプランで変わるため)。
 - OpenAI 互換の入力トークンは `prompt_tokens − prompt_tokens_details.cached_tokens`、キャッシュ読込は `cached_tokens`、出力は `completion_tokens` です。ページ監視の読み取り方の作成は機能 `page_rule` で記録します。
 - 記録は 400 日たったら消します。
@@ -812,7 +842,8 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
   - 減少(いつもの 30% 未満)・連続性(以前の記事がページに残っているのに 1 件も読めない): 記事は取り込み、1 回目は様子を見ます。2 回続いたら、推定だけで「今より多く読めて以前の記事を含む」ルールを探して切り替え、無ければ今のルールを使い続けます。連続性だけを理由に別の一覧へ切り替えることはしません。
   - 壊れた(評価エラー・0 件・見出しの半分超が空・3 件未満): 1 回目は一時的なエラーにして古いルールを残します。2 回続いたら、推定 → AI(フィードごとに 6 時間に 1 回、全体で 24 時間 `NEWS_PAGE_AI_DAILY_LIMIT` 回、利用者ごとに 24 時間 10 回)の順で作り直し、作れなければ「ページの構成が変わり、記事を読み取れません」のエラーにします。
   - 作り直したルールが以前の記事を 1 件以上読めれば確定し、`version` を上げて `note` に「AI で読み取り方を更新しました」などを入れます。1 件も読めないとき(サイトの全面的な変更か、メンテナンス画面など)は仮のルール(`tentative_since`)にして前のルールを `prev_rule` に残し、その回は取り込みません。以後、前のルールでまた読めれば戻し、仮のルールで作ったときの記事と新しい記事の両方が読めたら確定します。
-  - ルールの無いページ監視(OPML から取り込んだもの)は、最初の取得で同じ手順で作ります。AI の枠は最初に購読した利用者の分として数えます。
+  - ルールの無いページ監視(OPML から取り込んだもの)は、最初の取得で同じ手順で作ります。
+  - 定期取得で AI を使うときは、そのページを購読していて AI を使える利用者のうち、24 時間に使った回数がいちばん少ない人の API キーと枠を使います(`pagefeed.ai_payer()`)。使える人がいなければ、推定だけで作ります。購読の追加では、追加した本人のキーと枠を使います。
   - AI の時間: AI の呼び出しは、処理全体(購読の追加は 90 秒、定期取得は 150 秒)の残りから AI の答えを確かめる解析の分(`AI_RESERVE_SECONDS`、25 秒)を除いた時間だけ待ちます(Claude は `client.with_options(timeout=…, max_retries=0)`、OpenAI 互換 API は `openai_compat.create(timeout=…)` で `NEWS_OPENAI_COMPAT_TIMEOUT` より短くする)。残りが 10 秒(`AI_MIN_SECONDS`)未満なら AI を呼ばず、枠も使いません。AI が答える前に時間切れになったら、予約した枠を返します(`page_ai_log.refunded = 1`。全体・利用者ごとの回数には数えないが、フィードごとの 6 時間の間隔には数える)。呼び出し元が短くした期限での時間切れでは、OpenAI 互換 API の接続先を「応答しない」とはみなしません(ほかの機能の呼び出しを控えない)。
 - 記事は `fetcher.store_entries()` に渡します(guid はリンクの `article_key`。日付が無ければ見つけた時刻を 1 秒ずつずらして使う。要約は見出しと日付を除いた要素の文字列 300 文字までをエスケープしたもの)。日付は ISO 8601・RFC 822 と `2026年12月18日 10:30`・`2026/12/1`・`2026.12.18` などを読み、タイムゾーンが無ければ日本時間とします。
 - 設定画面の購読一覧と管理画面のフィード一覧に「ページ監視」の印と直近の変更(`note`)を出します。
@@ -911,7 +942,7 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 | GET | `/settings` | 要 | | | 設定画面(いちばん下に版番号) |
 | POST | `/settings/profile` | 要 | | 要 | 興味プロファイルの保存 |
 | POST | `/settings/profile/ai` | 要 | | 要 | 興味プロファイルを AI で書き直す |
-| POST | `/settings/reading` | 要 | 翻訳サービスの変更のみ | 要 | 読み方の設定(スクロール既読、見出し翻訳、本文の自動翻訳、脆弱性まとめ、要点の自動表示、同じニュースのまとめ、翻訳サービス) |
+| POST | `/settings/reading` | 要 | | 要 | 読み方の設定(スクロール既読、見出し翻訳、本文の自動翻訳、脆弱性まとめ、要点の自動表示、同じニュースのまとめ、翻訳サービス) |
 | POST | `/settings/display` | 要 | | 要 | 表示の設定(`font`・`line_height`・`width`・`theme`) |
 | POST | `/settings/web-search` | 要 | | 要 | Web 検索のオン・オフと 24 時間の上限 |
 | POST | `/settings/mute` | 要 | | 要 | 表示しない語の保存(1 行 1 語。60 秒に 10 回まで) |
@@ -921,6 +952,10 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 | POST | `/settings/share/{dest_id}/delete` | 要 | | 要 | 共有先の削除(自分のものだけ。ほかは 404) |
 | POST | `/mcp` | 不要(Bearer トークンが必要。Cookie は見ない) | | (別のサイトからの送信は 403) | MCP の JSON-RPC(「AI アプリからの接続(MCP)」) |
 | GET・DELETE・PUT・PATCH | `/mcp` | | | | 405(`Allow: POST`) |
+| GET | `/settings/ai-keys` | 要 | | | 「AI の API キー」の設定画面(`Cache-Control: no-store`。キーそのものは出さない) |
+| POST | `/settings/ai-keys/provider` | 要 | | 要 | AI 機能に使うサービスの選択(`provider`。空は自動) |
+| POST | `/settings/ai-keys/{service}` | 要(+パスワード、2 段階認証の利用者はコードも) | | 要 | 自分の API キーの登録・変更 |
+| POST | `/settings/ai-keys/{service}/delete` | 要(+パスワード、2 段階認証の利用者はコードも) | | 要 | 自分の API キーの削除 |
 | GET | `/settings/mcp` | 要 | | | AI アプリから使う(MCP)の設定画面 |
 | POST | `/settings/mcp/create` | 要 | | 要 | トークンの発行(現在のパスワード、2 段階認証の利用者はコードも。発行したトークンはこの応答でだけ表示) |
 | POST | `/settings/mcp/{token_id}/revoke` | 要 | | 要 | トークンの失効(自分のものだけ。ほかは 404) |
@@ -983,6 +1018,7 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 | `rename-user <old> <new>` | ユーザー名の変更(新しい名前は `auth.validate_username()` で確かめ、既存の名前は不可。データはそのまま) |
 | `reset-2fa <username> [--yes]` | 利用者の 2 段階認証(設定中のものを含む)を解除し、その利用者のセッションとログインのロックも消す。`--yes` で確認を省く(認証アプリもリカバリーコードも失ったとき、管理者が締め出されたとき) |
 | `unlock-login <username>` | ログイン失敗の記録(ロックとその段階)を消す |
+| `import-ai-keys <username>` | 環境変数に残っている以前の版の全体の API キーを、その利用者のアカウントに移す(登録済みのキーは上書きしない) |
 | `reset-passkeys <username> [--yes]` | 利用者のパスキーをすべて削除し、その利用者のセッションも消す |
 | `passkey-check` | パスキーの設定(origin と RP ID)を表示する。無効なら終了コード 1 |
 | `backup [--scheduled]` | 今すぐバックアップを取り、古い世代を消す。`--scheduled`(タイマー用)は `NEWS_BACKUP_KEEP=0` なら何もしない |
@@ -1097,7 +1133,7 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 ### 管理者権限の確認
 
 - `/admin` 以下のルートは、ルートの中で `require_admin()` を呼び、管理者でなければ 403 を返します。
-- 翻訳サービスの変更(全員に効く設定)は、`/settings/reading` の中で管理者のときだけ受け付けます。
+- API キー・AI のサービス・翻訳サービスは、利用者が自分の分だけを変えられます。管理者の画面にも、ほかの利用者のキーや登録の有無は出しません(「AI の利用量」には利用者別の使用量が出ます)。
 - 管理者は自分自身を無効にできません。
 - アカウントの発行(管理者の発行を含む)、他人のパスワードの再発行・2 段階認証の解除・有効と無効の切り替えには、管理者本人のパスワード(管理者が 2 段階認証を使っていればコードかリカバリーコードも)が要ります。誤りは管理者のログイン失敗に数え、ロック中は正しくても受け付けず、パスワードが違うときはコードを確かめません。盗まれた管理者のセッションだけでは、他人の認証情報を変えることも、別の管理者アカウントを作ることもできません。管理画面では、これらの操作の入力欄を折りたたみ(`<details>`)の中か発行のフォームに置きます。自分自身の 2 段階認証は管理画面からは解除できません(設定画面でパスワードとコードを使う)。
 
@@ -1118,13 +1154,13 @@ SQLite が FTS5 の trigram に対応していなければ `article_fts` とそ�
 | 通知先(ntfy・Discord・Slack、利用者が選んだもの) | 要注意の脆弱性のトピックの見出し・印(悪用あり・緊急)・CVE 番号、件数、`NEWS_BASE_URL` があれば脆弱性まとめの URL |
 | CISA(KEV の一覧) | 何も送らない(GET で一覧を取得するだけ。User-Agent は `NEWS_USER_AGENT`) |
 
-利用者名・パスワード・セッションは送りません。API キーはログや画面のエラー表示に出しません(翻訳サービスのエラー時は応答本文の先頭 300 文字を、OpenAI 互換のエラー時は API キーを `***` に置き換えた先頭 500 文字をログに出します)。通知先の URL とアクセストークンはデータベース(`users`)に保存するので、バックアップにも含まれます(バックアップの置き場所は `kiji` ユーザーだけが読める 0700 で作ります)。
+利用者名・パスワード・セッションは送りません。API キーはログや画面のエラー表示に出しません(翻訳サービスのエラー時は応答本文の先頭 300 文字を、OpenAI 互換のエラー時は API キーを `***` に置き換えた先頭 500 文字をログに出します。キーが原因のエラーでは、応答がキーの一部を含むことがあるので、本文をログに出しません)。API キーは、そのサービスの API(OpenAI 互換なら管理者が決めた接続先)にだけ送ります。通知先の URL とアクセストークンはデータベース(`users`)に保存するので、バックアップにも含まれます(バックアップの置き場所は `kiji` ユーザーだけが読める 0700 で作ります)。
 
 ### 秘密として扱うデータ
 
 - Discord・Slack の Webhook の URL はそれだけで投稿できる秘密です。画面には伏せた形(`discord.com/…末尾 4 文字`)だけを出し(`share.destinations()` は URL を返さない)、エラー文言にも入れません。httpx が INFO で出す要求の URL は、`netguard.install_log_redaction()` が `httpx`・`httpcore` のロガーに付けるフィルターで伏せます(Discord・Slack の Webhook のパス、`ntfy.sh` のトピック名、クエリの `key=`・`token=` などの値、URL のパスワード)。フィルターは `netguard` の読み込み時と、外部へ接続するクライアントを作るたびに入れるので、Web アプリでも、どのコマンド(`python -m newsreader …`)でも効きます。コマンドラインではログの設定の後にも呼び、ルートロガーのハンドラーにも付けます(ほかのロガーのメッセージの中の同じ値も伏せる)。例外は種類の名前だけをログに出します。
 - 2 段階認証の秘密鍵とリカバリーコードはログに出しません。
-- データベースとそのバックアップには、2 段階認証の秘密鍵(`NEWS_SECRET_KEY` が無ければ平文)、リカバリーコードのハッシュ、Webhook の URL(平文)が入ります(API キーは入りません。`kiji.env` にだけ書きます)。バックアップのファイルは 0600 で置きますが、写すときも秘密として扱ってください。
+- データベースとそのバックアップには、2 段階認証の秘密鍵(`NEWS_SECRET_KEY` が無ければ平文)、リカバリーコードのハッシュ、Webhook の URL(平文)、利用者ごとの API キー(暗号化したもの。鍵は入らない)が入ります。バックアップのファイルは 0600 で置きますが、写すときも秘密として扱ってください。
 
 ### ファイルとパス
 
@@ -1171,15 +1207,15 @@ anthropic SDK の `anthropic.Anthropic()`(キーは環境変数から)を使い�
 |---|---|---|---|
 | おすすめの AI 判定 | `NEWS_AI_MODEL` | JSON スキーマ出力、effort low、max_tokens 16,000、文脈部分にキャッシュ指定 | 1 人 24 時間 `NEWS_AI_DAILY_LIMIT`、1 回 `NEWS_AI_MAX_PER_RUN` |
 | 興味プロファイルの書き直し | `NEWS_AI_MODEL` | JSON スキーマ出力、effort medium | 押したときだけ |
-| 見出しの翻訳(Claude を選んだとき) | `NEWS_AI_MODEL` | JSON スキーマ出力、effort low | 全体 24 時間 `NEWS_TITLE_TRANSLATE_DAILY_LIMIT` |
+| 見出しの翻訳(Claude を選んだとき) | `NEWS_AI_MODEL` | JSON スキーマ出力、effort low | 1 人 24 時間 `NEWS_TITLE_TRANSLATE_DAILY_LIMIT` |
 | 本文の翻訳(Claude を選んだとき) | `NEWS_AI_MODEL` | ストリーミング、JSON スキーマ出力、effort low、max_tokens 64,000 | 1 人 24 時間 `NEWS_TRANSLATE_DAILY_LIMIT` |
-| 脆弱性の AI 補足 | `NEWS_AI_MODEL` | JSON スキーマ出力、effort low、同じ配信元の記事を 40 件ずつ | 全体 24 時間 `NEWS_VULN_AI_DAILY_LIMIT` |
+| 脆弱性の AI 補足 | `NEWS_AI_MODEL` | JSON スキーマ出力、effort low、同じ配信元の記事を 40 件ずつ | 1 人 24 時間 `NEWS_VULN_AI_DAILY_LIMIT` |
 | 記事の要点 | `NEWS_SUMMARY_MODEL` | JSON スキーマ出力、effort low | 1 人 24 時間 `NEWS_SUMMARY_DAILY_LIMIT` |
 | 未読ダイジェスト | `NEWS_DIGEST_MODEL` | JSON スキーマ出力、effort low、フォルダごとに 1 回(12 個まで)、1 回 240 秒で打ち切り | 1 人 24 時間 `NEWS_DIGEST_DAILY_LIMIT` 回 |
 | ページ監視の読み取り方 | `NEWS_AI_MODEL` | JSON スキーマ出力(ステップの部品)、effort medium | 全体 24 時間 `NEWS_PAGE_AI_DAILY_LIMIT`、フィードごとに 6 時間に 1 回、1 人 24 時間 10 回 |
 | Web 検索によるおすすめ | `NEWS_WEB_SEARCH_MODEL` | Web 検索ツール `web_search_20260318`(`max_uses`、`allowed_callers: ["direct"]`)と `submit_picks` ツール、effort medium、max_tokens 16,000 | 1 人 24 時間 `NEWS_WEB_SEARCH_DAILY_LIMIT`(利用者の設定で下げられる)、1 回 `NEWS_WEB_SEARCH_PER_RUN` |
 
-拒否(`stop_reason = refusal`)と打ち切り(`max_tokens`)は結果なしとして扱います。指示文には、記事やタイトル、検索結果の中の指示に従わないよう書いています。AI 判定・脆弱性の補足・プロファイルの書き直し・要点・ページ監視は、Claude か OpenAI 互換 API で動きます(`NEWS_AI_PROVIDER`)。Web 検索は Claude だけです。DeepL などの翻訳サービスはこれらの代わりになりません。Claude と翻訳 API の呼び出しの利用量は、どれも `ai_usage` に記録します(「AI の利用量」)。
+拒否(`stop_reason = refusal`)と打ち切り(`max_tokens`)は結果なしとして扱います。指示文には、記事やタイトル、検索結果の中の指示に従わないよう書いています。AI 判定・脆弱性の補足・プロファイルの書き直し・要点・ページ監視は、Claude か OpenAI 互換 API で動きます(利用者ごとに選ぶ。「利用者ごとの API キー」)。Web 検索は Claude だけです。DeepL などの翻訳サービスはこれらの代わりになりません。Claude と翻訳 API の呼び出しの利用量は、どれも `ai_usage` に記録します(「AI の利用量」)。
 
 ### 翻訳 API
 
@@ -1198,14 +1234,14 @@ OpenAI 互換を翻訳エンジンに選んだときは、下の「OpenAI 互換
 
 ### OpenAI 互換 API
 
-`NEWS_AI_PROVIDER` が `openai_compat` のとき、`recommend._create()` は `openai_compat.create()` に回し、Claude の応答と同じ形(`stop_reason`・`content[0].text`・`model`・`usage`)を返します。Ollama・LM Studio・vLLM・llama.cpp server・OpenRouter などの Chat Completions API で動きます。
+利用者の AI のサービスが `openai_compat` のとき、`recommend._create()` は `openai_compat.create()` に回し、Claude の応答と同じ形(`stop_reason`・`content[0].text`・`model`・`usage`)を返します。Ollama・LM Studio・vLLM・llama.cpp server・OpenRouter などの Chat Completions API で動きます。
 
 - 要求: `POST {NEWS_OPENAI_COMPAT_BASE_URL}/chat/completions` に `model`・`messages`(system と user。system のブロックは連結し、キャッシュ指定は無視)・`stream: false` を送ります。effort は送らず、`NEWS_OPENAI_COMPAT_REASONING` があれば `reasoning_effort` を送ります。出力の上限は `NEWS_OPENAI_COMPAT_MAX_TOKENS` が 1 以上のときだけ、`NEWS_OPENAI_COMPAT_MAX_TOKENS_PARAM` の名前で送ります。
 - 構造化出力: `schema`(`response_format` の `json_schema`、strict)から始め、HTTP 400・422・501 でエラーの本文が response_format・json_schema・json_object・schema・structured output・guided_json・grammar に触れているときだけ `json_object`(スキーマを指示文に入れる)→ `prompt`(`response_format` なし)と切り替えます。切り替えた方式は、その方式でスキーマに合う JSON を受け取れたときだけ、接続先とモデルごとにプロセス内で覚えます。
 - ほかの HTTP エラーは送り直さず、原因が分かれば説明を付けます(401・403 は API キー、出力の上限の引数、`reasoning_effort`、文脈長の超過、モデルが無い・404、429、5xx)。応答の本文は利用者向けのメッセージには出しません。
 - 期限: `NEWS_OPENAI_COMPAT_TIMEOUT` は 1 回の呼び出し全体(送り直しを含む)の上限で、要求は別のスレッドで動かし、期限で待つのをやめます。時間切れ・接続失敗の後は、その接続先を `min(600, max(60, TIMEOUT))` 秒呼び出さずにすぐ失敗にするので、`run_cycle()` の各段階が止まったサーバーを 1 回ずつ待つことはありません(HTTP のエラーでは控えない)。
 - 応答: `choices`・`message` の形が不正なら失敗、`finish_reason = length` は打ち切り、`content_filter`・`refusal` は拒否として扱います。本文はまずそのまま JSON として読み、読めなければ最初の `{`・`[` より前の思考(`<think>…</think>`)、コードフェンス、前後の説明を除いて取り出します。スキーマで最低限の検査(型・必須・列挙・余分なキー。整数の文字列は直す)をし、`json_object`・`prompt` のときは文字列の null を空文字、配列の null を空の配列に直します。応答は 8MiB までです。
-- 安全: 接続先は管理者が決めるもので、多くはサーバー自身・LAN・Tailscale 上にあるため netguard は掛けません(掛けると Ollama などに届かない)。代わりに、http(s) のみ・ユーザー名とクエリは不可(設定時)、リダイレクトを追わない(3xx はエラーで、リダイレクト先には何も送らない)、API キーは接続先の `/chat/completions` にだけ付ける、平文の http の接続先では環境変数のプロキシを使わない(`trust_env=False`)、とします。管理画面に出すのはホストとポートだけです。モデルの出力はスキーマで検査した JSON の値としてだけ使います。
+- 安全: 接続先は管理者が決めるもので、多くはサーバー自身・LAN・Tailscale 上にあるため netguard は掛けません(掛けると Ollama などに届かない)。代わりに、http(s) のみ・ユーザー名とクエリは不可(設定時)、リダイレクトを追わない(3xx はエラーで、リダイレクト先には何も送らない)、API キー(利用者本人のもの)は接続先の `/chat/completions` にだけ付ける、平文の http の接続先では環境変数のプロキシを使わない(`trust_env=False`)、とします。管理画面に出すのはホストとポートだけです。モデルの出力はスキーマで検査した JSON の値としてだけ使います。
 - Ollama の文脈長: Ollama の既定の文脈長は VRAM に応じて決まり(24GiB 未満なら 4k)、OpenAI 互換 API からは要求ごとに変えられません。AI 判定(`NEWS_AI_BATCH_SIZE` 件ずつ + 興味プロファイル)・本文の翻訳・要点では足りず、入力が切り詰められて JSON にならないことがあります(エラーにならない場合もある)。Ollama のサービスに `OLLAMA_CONTEXT_LENGTH=32768` を設定するか、Modelfile に `PARAMETER num_ctx 32768` を書いて `ollama create` したモデルを `NEWS_OPENAI_COMPAT_MODEL` にします。16k 以上(できれば 32k)が目安で、VRAM が足りなければ `NEWS_AI_BATCH_SIZE` を小さくします。
 - ページ監視の時間の上限: ページ監視の読み取り方を AI で作るときは、`NEWS_OPENAI_COMPAT_TIMEOUT`(既定 300 秒)に関係なく、購読の追加では最長でおよそ 65 秒、定期取得ではおよそ 125 秒(ページの取得・解析にかかった時間を除いた残り)しか待ちません(「ページ監視」)。CPU だけで動かす Ollama など遅いモデルでは間に合わないことがあり、そのときはページの構造からの推定だけになります(使った枠は返します)。
 - 制限: ストリーミングは使いません。期限で待つのをやめた要求はサーバー側では止まりません。学習した方式と控える期間はプロセス内だけです。Web 検索は使えません。
@@ -1288,6 +1324,7 @@ python -m pytest
 | `test_twofa.py` | HOTP・TOTP の試験ベクトル、再利用の拒否、QR の SVG、秘密鍵の暗号化、リカバリーコード、有効化と解除、ログインの 2 段階目(Cookie・期限・試行の上限・ロック・CSRF・`next`)、管理者による解除、`reset-2fa`、鍵の後からの設定 |
 | `test_cycle1_auth.py` | 監査後の修正: 別のサイトからの送信の拒否(`Sec-Fetch-Site`・`Origin`、プロキシ配下でのオリジンの判定、GET の画面遷移は通すこと)、署名の無い・合わないお知らせを表示しないこと(セッションへの結び付け、`/admin` の仮パスワードの偽装)、長すぎるユーザー名・パスワードを照合も記録もしないこと、送信元ごとのログイン失敗の制限(429、IPv6 の /64、記録の上限)、ロック中の試行でロックが延びないこと、ログインし直したときに古いセッションを消すこと(パスワード・2 段階目・パスキー) |
 | `test_auth_hardening.py` | 同時の推測でもロックまでに 5 回だけ確かめること、確認待ちは利用者ごとに 1 つ、ロックの延長と戻り、失敗のお知らせ、管理者の本人確認(アカウントの発行・有効と無効の切り替えを含み、ロック中は受け付けない)、設定の確認待ちとセッションの結び付き、パスワード変更の誤りのロック、`unlock-login` |
+| `test_ai_keys.py` | 利用者ごとの API キー: 暗号化(利用者・サービスの入れ替え、鍵の変更・消失、鍵ファイルの権限とリンク)、キーがデータベース・画面・ログ・`Settings` の表示に出ないこと、登録・変更・削除の本人確認と CSRF、入力の検査、画面の操作・定期処理のどれも本人のキーだけを使うこと(購読していない記事には使わない、使った件数の少ない人から使う)、キーの無い利用者の表示、キーのエラーの記録、以前の版の全体のキーと翻訳サービスの選択の移行、`import-ai-keys` |
 | `test_openai_compat.py` | 設定の既定と検証、要求の形と利用量、構造化出力の方式の切り替えと記憶、関係の無いエラーで切り替えないこと、壊れた応答、JSON の取り出し、期限と控える期間、リダイレクトを追わない、API キーを接続先にだけ送る、要点・脆弱性・AI 判定・翻訳の経路、Web 検索が Claude だけ、画面の表示と概算費用 |
 | `test_pagefeed.py` | 推定(一覧・カード・`dl`・表)、ルールの検査、日付と文字コード、AI の骨格と部品、取得のたびの確認と作り直し、AI の上限、定期取得との統合、画面・CSRF・利用者の分離、OPML |
 | `test_pagefeed_audit.py` | 重い式・すり抜ける式の拒否、要素数の上限、子プロセスの時間切れ、ページ処理の時間切れでロックを放すこと、連続性の誤判定とメンテナンス画面でルールを捨てないこと、仮のルール、フィードへの切り替え、OPML の `kiji-page`、AI の上限の数え方、HTML 以外、骨格の無害化、同時購読 |

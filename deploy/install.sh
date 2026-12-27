@@ -99,7 +99,7 @@ echo "依存パッケージを導入しました。"
 # --- 設定ファイル -----------------------------------------------------------------
 if [ ! -f "$ETC/kiji.env" ]; then
   install -m 0640 -o root -g kiji "$PREFIX/app/deploy/kiji.env.example" "$ETC/kiji.env"
-  echo "$ETC/kiji.env を作成しました(Claude API キーを使う場合はここに設定)。"
+  echo "$ETC/kiji.env を作成しました(AI の API キーは、ログインしてから「設定 → AI の API キー」で登録します)。"
 fi
 install -m 0755 "$PREFIX/app/deploy/kiji-admin" /usr/local/bin/kiji-admin
 

@@ -123,8 +123,8 @@ TITLE_SCHEMA = {
 def translate_titles(db: Database, settings: Settings, client=None, user_id: int | None = None) -> int:
     """新しい外国語記事の見出しを翻訳し、翻訳した件数を返す。
 
-    user_id は API キーを使う利用者(settings はその人のもの)。その人が購読しているフィードの記事だけを訳し、
-    24 時間の上限もその人の分で数える。None なら、すべての記事を対象に全体で数える。
+    user_id は API キーを使う利用者(settings はその人のもの)。その人が購読しているフィードの記事と、
+    その人が URL を指定して入れた記事だけを訳し、24 時間の上限もその人の分で数える。None なら、すべての記事を対象に全体で数える。
     """
     provider = current_provider(settings)
     if provider is None:
@@ -142,10 +142,11 @@ def translate_titles(db: Database, settings: Settings, client=None, user_id: int
     todo = db.query(
         """SELECT id, title FROM articles
            WHERE lang = 'foreign' AND is_ad = 0 AND title_ja_at IS NULL AND title != '' AND published_at >= ?
-             AND (? IS NULL OR id IN (SELECT af.article_id FROM article_feeds af
-                                      JOIN subscriptions s ON s.feed_id = af.feed_id AND s.user_id = ?))
+             AND (? IS NULL OR owner_id = ?
+                  OR id IN (SELECT af.article_id FROM article_feeds af
+                            JOIN subscriptions s ON s.feed_id = af.feed_id AND s.user_id = ?))
            ORDER BY published_at DESC LIMIT ?""",
-        (since, user_id, user_id, budget),
+        (since, user_id, user_id, user_id, budget),
     )
     if not todo:
         return 0
