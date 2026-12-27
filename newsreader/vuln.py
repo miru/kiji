@@ -180,8 +180,12 @@ AI_SCHEMA = {
 
 
 @usage.tracked("vuln")
-def ai_annotate(db: Database, settings: Settings, window_days: int, client=None) -> int:
-    """最近の脆弱性記事に AI の要約などを付け、付けた件数を返す。"""
+def ai_annotate(db: Database, settings: Settings, window_days: int, client=None, user_id: int | None = None) -> int:
+    """最近の脆弱性記事に AI の要約などを付け、付けた件数を返す。
+
+    user_id は API キーを使う利用者(settings はその人のもの)。その人が購読しているフィードの記事だけを対象にし、
+    24 時間の上限もその人の分で数える。None なら、すべての記事を対象に全体で数える。
+    """
     from . import recommend
 
     if not settings.ai_enabled or settings.vuln_ai_daily_limit <= 0:
@@ -190,7 +194,7 @@ def ai_annotate(db: Database, settings: Settings, window_days: int, client=None)
         return 0
     now = datetime.now(timezone.utc)
     day_ago = (now - timedelta(hours=24)).isoformat()
-    used = db.one("SELECT COUNT(*) AS n FROM articles WHERE vuln_ai_at >= ?", (day_ago,))["n"]
+    used = ai_used(db, user_id, day_ago)
     budget = max(0, settings.vuln_ai_daily_limit - used)
     if budget == 0:
         return 0
@@ -200,12 +204,14 @@ def ai_annotate(db: Database, settings: Settings, window_days: int, client=None)
     todo = db.query(
         """SELECT id, title, text_snippet FROM articles
            WHERE vuln = 1 AND is_ad = 0 AND vuln_ai_at IS NULL AND published_at >= ? AND owner_id IS NULL
+             AND (? IS NULL OR id IN (SELECT af.article_id FROM article_feeds af
+                                      JOIN subscriptions s ON s.feed_id = af.feed_id AND s.user_id = ?))
            ORDER BY published_at DESC LIMIT ?""",
-        (since, budget),
+        (since, user_id, user_id, budget),
     )
     if not todo:
         return 0
-    client = client or recommend._client()
+    client = client or recommend._client(settings)
     system = [{"type": "text", "text": AI_SYSTEM}]
     done = 0
     # 1 回の呼び出しには同じ配信元(フィードの組)の記事だけを入れる。AI の補足は全員で共有し、通知にも使うので、
@@ -246,14 +252,40 @@ def ai_annotate(db: Database, settings: Settings, window_days: int, client=None)
             for r in batch:
                 res = results.get(r["id"])
                 if res is not None:
-                    conn.execute("UPDATE articles SET vuln_ai = ?, vuln_ai_at = ? WHERE id = ?",
-                                 (json.dumps(res, ensure_ascii=False), ts, r["id"]))
+                    conn.execute("UPDATE articles SET vuln_ai = ?, vuln_ai_at = ?, vuln_ai_by = ? WHERE id = ?",
+                                 (json.dumps(res, ensure_ascii=False), ts, user_id, r["id"]))
                     if not res["is_vuln"]:
                         conn.execute("UPDATE articles SET vuln = 0 WHERE id = ?", (r["id"],))
                     done += 1
                 elif data is None:
                     # 拒否や解析失敗の記事は再試行しない(ローカルの判定だけで扱う)
-                    conn.execute("UPDATE articles SET vuln_ai_at = ? WHERE id = ?", (ts, r["id"]))
+                    conn.execute("UPDATE articles SET vuln_ai_at = ?, vuln_ai_by = ? WHERE id = ?",
+                                 (ts, user_id, r["id"]))
+    return done
+
+
+def ai_used(db: Database, user_id: int | None, since: str) -> int:
+    """since 以降に AI の補足を試みた記事の数(user_id の API キーを使った分。None なら全体)。"""
+    return db.one("SELECT COUNT(*) AS n FROM articles WHERE vuln_ai_at >= ? AND (? IS NULL OR vuln_ai_by = ?)",
+                  (since, user_id, user_id))["n"]
+
+
+def ai_annotate_all(db: Database, settings: Settings, window_days: int) -> int:
+    """定期処理: 「脆弱性まとめ」を使う利用者それぞれの API キーで、その人が購読している記事に補足を付ける。
+
+    付けた補足は記事に保存し、同じ記事を読める利用者に表示する(同じ記事には 1 回だけ。ほかの人のために呼ぶことはない)。
+    同じフィードを購読する人の間で偏らないよう、直近 24 時間に使った記事が少ない人から順に使う。
+    """
+    from . import aikeys
+    since = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+    users = [(ai_used(db, uid, since), uid, mine)
+             for uid, mine in aikeys.each_user(db, settings, "vuln_digest") if mine.ai_enabled]
+    done = 0
+    for _, uid, mine in sorted(users, key=lambda u: u[:2]):
+        try:
+            done += ai_annotate(db, mine, window_days, user_id=uid)
+        except Exception:
+            log.exception("vuln annotation failed for user %s", uid)
     return done
 
 

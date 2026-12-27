@@ -69,6 +69,12 @@ def build_site(root: Path, base: str) -> None:
 <aside class="sidebar-ad">スポンサーリンク</aside><footer>Copyright</footer></body></html>''', encoding="utf-8")
 
 
+def give_key(db, settings, user_id: int, service: str = "claude", key: str = "sk-ant-test-key") -> None:
+    """利用者の API キーを登録する(画面・定期処理から AI を使う試験用。値は架空)。"""
+    from newsreader import aikeys
+    aikeys.save(db, settings, user_id, service, key)
+
+
 def opml_for(base: str) -> bytes:
     return f"""<?xml version="1.0" encoding="UTF-8"?>
 <opml version="1.0"><head><title>test</title></head><body>

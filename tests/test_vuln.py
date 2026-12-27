@@ -11,7 +11,7 @@ from newsreader import jobs, opml, vuln
 from newsreader.app import create_app
 from newsreader.db import now_iso
 
-from .conftest import make_user, opml_for
+from .conftest import give_key, make_user, opml_for
 from .test_flow import _csrf, _login
 
 APACHE = "Apache の脆弱性 CVE-2026-0001 に関する注意喚起"
@@ -191,6 +191,7 @@ def test_vuln_ai_annotation(db, settings, feed_server):
     assert call["output_config"]["format"]["schema"] == vuln.AI_SCHEMA and APACHE in call["messages"][0]["content"]
     assert vuln.ai_annotate(db, s, 7, client=fake) == 0  # 2 回目は呼ばない
     assert len(fake.beta.messages.calls) == 1
+    give_key(db, s, db.one("SELECT id FROM users")["id"])
     app = create_app(s, db)
     with TestClient(app) as c:
         _login(c)

@@ -137,12 +137,12 @@ def summarize_article(db: Database, article_id: int, user_id: int, settings: Set
 
     結果は {"ok", "points", "cached", "truncated", "message"}。
     """
-    if not available(settings):
-        return {"ok": False, "message": "要点の機能は使えません(Claude API キーが未設定か、管理者が無効にしています)。"}
     for _ in range(3):
         early, prep = _prepare(db, article_id)
-        if early is not None:
-            return early
+        if early is not None and (early["ok"] or available(settings)):
+            return early  # ほかの利用者が作った要点も、保存済みなら(費用がかからないので)キーの無い利用者にも見せる
+        if not available(settings):
+            return {"ok": False, "message": "要点を作れません(AI の API キーが未登録か、管理者が無効にしています)。"}
         with _gate.enter(article_id, user_id) as state:
             if state == inflight.BUSY:
                 return {"ok": False, "message": BUSY}
@@ -194,7 +194,7 @@ def _generate(db: Database, article_id: int, user_id: int, settings: Settings, c
     user_text = "<article>\n" + json.dumps({"title": title, "body": text[:MAX_CHARS]}, ensure_ascii=False) + "\n</article>"
     s = dataclasses.replace(settings, anthropic_model=settings.summary_model or settings.anthropic_model)
     try:
-        resp = recommend._create(client or recommend._client(), s, [{"type": "text", "text": SYSTEM}],
+        resp = recommend._create(client or recommend._client(s), s, [{"type": "text", "text": SYSTEM}],
                                  user_text, SCHEMA, "low")
     except Exception as e:
         # 応答が無かった(費用がかかっていない)ので予約を取り消す

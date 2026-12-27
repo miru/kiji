@@ -312,7 +312,7 @@ def ai_rule(db: Database, user_id: int | None, an: Analysis, settings: Settings,
         parts.append("上の known_articles は、以前このページから読み取れていた記事です。同じ一覧を選んでください。")
     parts += ["<page_outline>", an.outline, "</page_outline>"]
     try:
-        client = client or recommend._client()
+        client = client or recommend._client(settings)
         resp = recommend._create(client, settings, [{"type": "text", "text": AI_SYSTEM}], "\n".join(parts),
                                  AI_SCHEMA, "medium", timeout=timeout)
         data = recommend._response_json(resp)
@@ -467,21 +467,33 @@ class Outcome:
     busy: bool = False     # 解析用のプロセスが空かなかった(エラーに数えず、次の取得でやり直す)
 
 
-def _first_subscriber(db: Database, feed_id: int) -> int | None:
-    r = db.one("SELECT user_id FROM subscriptions WHERE feed_id = ? ORDER BY id LIMIT 1", (feed_id,))
-    return r["user_id"] if r else None
+def ai_payer(db: Database, settings: Settings, feed_id: int) -> tuple[int | None, Settings]:
+    """定期取得で読み取り方を作る・作り直すときに API キーと回数を使う利用者と、その人のキーを入れた Settings。
+
+    このページを購読している人のうち、AI を使えて 24 時間の回数(AI_USER_DAILY)が残り、使った回数がいちばん少ない人。
+    いなければ (None, AI が使えない Settings) で、ページの構造からの推定だけを使う。
+    """
+    from . import aikeys
+    users = [(ai_used_24h(db, uid), uid, mine) for uid, mine in aikeys.each_user(db, settings, feed_id=feed_id)
+             if mine.ai_enabled]
+    used, uid, mine = min(users, key=lambda u: u[:2], default=(0, None, None))
+    if uid is None or used >= AI_USER_DAILY:
+        return None, aikeys.for_user(db, settings, None)
+    return uid, mine
 
 
 def process_page(db: Database, feed, body: bytes, content_type: str, url: str, settings: Settings,
-                 ai_client=None, guard: Guard | None = None) -> Outcome:
+                 ai_client=None, guard: Guard | None = None, user_id: int | None = None) -> Outcome:
     """取得したページにルールを当て、必要なら作り直す(同期処理。スレッドで呼ぶ)。
 
     返す Outcome.items は記事として取り込んでよいものだけ(仮のルールで読んだものは含めない)。
     guard があれば、AI はその期限の中でだけ待ち、guard.abandon() の後は読み取り方を変えない。
+    user_id は AI を使うときに API キーと回数を使う利用者(settings はその人のもの。ai_payer)。
     """
     guard = guard or Guard()
     try:
-        return _process_page(_Guarded(db, guard), feed, body, content_type, url, settings, ai_client, guard.deadline)
+        return _process_page(_Guarded(db, guard), feed, body, content_type, url, settings, ai_client, guard.deadline,
+                             user_id)
     except Abandoned:
         log.info("page processing abandoned after timeout: feed=%s", feed["id"])
         return Outcome(False, MSG_TIMEOUT)
@@ -490,7 +502,7 @@ def process_page(db: Database, feed, body: bytes, content_type: str, url: str, s
 
 
 def _process_page(db, feed, body: bytes, content_type: str, url: str, settings: Settings, ai_client,
-                  deadline: float | None) -> Outcome:
+                  deadline: float | None, user_id: int | None = None) -> Outcome:
     feed_id = feed["id"]
     row = db.one("SELECT * FROM page_rules WHERE feed_id = ?", (feed_id,))
     known = _links(row["last_links"]) if row is not None else set()
@@ -507,7 +519,7 @@ def _process_page(db, feed, body: bytes, content_type: str, url: str, settings: 
     title = an.title
     if cur is None:
         return _rebuild(db, feed_id, row, an, body, content_type, url, settings, ai_client,
-                        cur=None, prev=prev, cur_ex=None, known=known, deadline=deadline)
+                        cur=None, prev=prev, cur_ex=None, known=known, deadline=deadline, user_id=user_id)
     cur_ex = an.results[0][1]
 
     if tentative:
@@ -533,7 +545,7 @@ def _process_page(db, feed, body: bytes, content_type: str, url: str, settings: 
             return Outcome(True, NOTE_TENTATIVE, [], title)
         # 仮のルールも前のルールも読めない: すぐに作り直す(前のルールは残す)
         return _rebuild(db, feed_id, row, None, body, content_type, url, settings, ai_client,
-                        cur=cur, prev=prev, cur_ex=cur_ex, known=known, deadline=deadline)
+                        cur=cur, prev=prev, cur_ex=cur_ex, known=known, deadline=deadline, user_id=user_id)
 
     state, reason = classify(cur_ex, row["last_item_count"] or 0, relevant)
     if state == "ok":
@@ -568,12 +580,12 @@ def _process_page(db, feed, body: bytes, content_type: str, url: str, settings: 
     if fails < FAILS_BEFORE_REBUILD:
         return Outcome(False, MSG_TEMP, cur_ex.items, title)
     return _rebuild(db, feed_id, row, None, body, content_type, url, settings, ai_client,
-                    cur=cur, prev=None, cur_ex=cur_ex, known=known, deadline=deadline)
+                    cur=cur, prev=None, cur_ex=cur_ex, known=known, deadline=deadline, user_id=user_id)
 
 
 def _rebuild(db: Database, feed_id: int, row, an: Analysis | None, body: bytes, content_type: str, url: str,
              settings: Settings, ai_client, *, cur: dict | None, prev: dict | None, cur_ex: Extraction | None,
-             known: set[str], deadline: float | None = None) -> Outcome:
+             known: set[str], deadline: float | None = None, user_id: int | None = None) -> Outcome:
     """ヒューリスティック → AI の順で作り直す。以前の記事を含まないルールは仮のルールにする。"""
     old_items = cur_ex.items if cur_ex is not None else []
     if an is None:
@@ -582,8 +594,6 @@ def _rebuild(db: Database, feed_id: int, row, an: Analysis | None, body: bytes, 
         if an.error:
             return Outcome(False, an.error, old_items)
     title = an.title
-    # ルールの無いページ監視(OPML から取り込んだもの)は、最初に購読した人の AI の枠を使う
-    user_id = _first_subscriber(db, feed_id) if row is None else None
     allow_ai = not _ai_tried_recently(db, feed_id)
     built = build_rule(db, an, body, content_type, url, settings, feed_id=feed_id, user_id=user_id, known=known,
                        exclude=[cur, prev], allow_ai=allow_ai, examples=_examples(db, feed_id) if known else None,
@@ -652,6 +662,7 @@ def to_entries(items: list[Item], page_url: str):
             "title": it.title,
             "id": article_key(it.link)[:500],
             "published_parsed": dt.astimezone(timezone.utc).timetuple(),
+            "undated": it.date is None,  # 日時は見つけた時刻(fetcher._entry_dates)
             "summary": f"<p>{escape(it.text)}</p>" if it.text else "",
         })
     return SimpleNamespace(entries=entries, feed={"link": page_url})
@@ -740,7 +751,8 @@ async def _fetch_page_feed(client: httpx.AsyncClient, db: Database, feed, settin
     if kind != "html":
         _mark_error(db, feed, MSG_NOT_HTML, settings.fetch_interval_min)
         return FetchResult(feed["id"], False, message=MSG_NOT_HTML)
-    out = await asyncio.to_thread(process_page, db, feed, body, ctype, str(resp.url), settings, ai_client, guard)
+    payer, mine = await asyncio.to_thread(ai_payer, db, settings, feed["id"])
+    out = await asyncio.to_thread(process_page, db, feed, body, ctype, str(resp.url), mine, ai_client, guard, payer)
     if out.busy:
         # 解析用のプロセスが空かなかった(ほかのページの解析で混んでいた): エラーにも間隔の延長にもせず、
         # 状態を変えないまま次の取得でやり直す(next_fetch_at は変えないので、次の周回でまた期限になる)

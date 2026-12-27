@@ -9,7 +9,7 @@ from newsreader import fetcher, jobs, mute, opml
 from newsreader.app import create_app
 from newsreader.db import now_iso
 
-from .conftest import make_user, opml_for
+from .conftest import give_key, make_user, opml_for
 from .test_flow import _csrf, _login
 
 RANSOM = "ランサムウェア攻撃で国内企業のサーバが暗号化、JPCERTが注意喚起"
@@ -146,6 +146,7 @@ def test_mute_web_picks(db, settings, feed_server):
     for i, (title, title_ja) in enumerate([("Weekly sale roundup", "今週のセール情報"), ("New GPU launched", "新しい GPU")]):
         db.execute("INSERT INTO web_picks(user_id, url, url_key, title, title_ja, found_at) VALUES (?,?,?,?,?,?)",
                    (uid, f"https://example.com/w{i}", f"example.com/w{i}", title, title_ja, now_iso()))
+    give_key(db, s, uid)
     app = create_app(s, db)
     with TestClient(app) as c:
         _login(c)

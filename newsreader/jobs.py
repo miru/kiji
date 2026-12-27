@@ -25,14 +25,14 @@ async def run_cycle(db: Database, settings: Settings, force: bool = False, feed_
         new_total = sum(r.new_articles for r in results)
         failed = sum(1 for r in results if not r.ok)
         try:
-            titles = await asyncio.to_thread(translate.translate_titles, db, settings)
+            titles = await asyncio.to_thread(translate.translate_titles_all, db, settings)
         except Exception:
             log.exception("title translation failed")
             titles = 0
         # 脆弱性関連の判別(おすすめの計算より前に。まとめる設定の利用者は脆弱性記事を AI 採点しない)
         await asyncio.to_thread(vuln.ensure_classified, db)
         try:
-            vuln_ai = await asyncio.to_thread(vuln.ai_annotate, db, settings, settings.vuln_digest_days)
+            vuln_ai = await asyncio.to_thread(vuln.ai_annotate_all, db, settings, settings.vuln_digest_days)
         except Exception:
             log.exception("vuln annotation failed")
             vuln_ai = 0
@@ -76,6 +76,10 @@ async def run_cycle(db: Database, settings: Settings, force: bool = False, feed_
         from . import pagerule
         await asyncio.to_thread(pagerule.reap_idle)
         expired = await asyncio.to_thread(_purge_records, db)
+        try:  # 問い合わせの計画に使う統計(1 日 1 回)
+            await asyncio.to_thread(db.analyze)
+        except Exception:
+            log.exception("analyze failed")
         detail = {"feeds": len(results), "failed": failed, "new_articles": new_total,
                   "scores": scores, "purged": purged, "titles_translated": titles, "vuln_annotated": vuln_ai,
                   "clustered": clustered, "expired": expired, "notified": notified.get("topics", 0)}

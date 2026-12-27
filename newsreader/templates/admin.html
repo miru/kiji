@@ -102,9 +102,14 @@
       {% if server.stale %}<br><span class="pill warn">設置済みのファイルは {{ server.disk.label() }}</span>
       <span class="err">新しいファイルで再起動されていません。sudo systemctl restart kiji で再起動してください。</span>{% endif %}
     </p>
-    <p class="muted small">フィードは {{ settings.fetch_interval_min }} 分ごとに取得します。AI 判定: {{ '有効' if settings.ai_enabled else '無効(ローカル判定のみ)' }}</p>
+    <p class="muted small">フィードは {{ settings.fetch_interval_min }} 分ごとに取得します。AI 機能: {{ '有効(利用者がそれぞれ登録した API キーで動きます)' if settings.ai_enabled else '無効(NEWS_AI_ENABLED)' }}</p>
     {# --- openai_compat --- #}
-    <p class="muted small">AI のサービス: {% if settings.ai_provider == 'openai_compat' %}OpenAI 互換 API(モデル {{ settings.openai_compat_model or '未設定' }}{% if ai_host %}・接続先 {{ ai_host }}{% endif %}){% else %}Claude(モデル {{ settings.anthropic_model }}){% endif %} · Web 検索: {{ '使える' if web_search_ok else ('使えません(Claude のみ)' if settings.ai_provider == 'openai_compat' else '使えません') }}</p>
+    <p class="muted small">AI のモデル: Claude {{ settings.anthropic_model }}{% if ai_host %} · OpenAI 互換 API {{ settings.openai_compat_model }}(接続先 {{ ai_host }}。{{ '利用者ごとのキーが必要' if settings.openai_compat_key_required else 'キーなしで全員が使えます' }}){% endif %}</p>
+    {# --- aikeys --- #}
+    {% if legacy_keys.names %}
+    <p class="small"><span class="pill warn">要対応</span> <span class="err">設定ファイルに、使わなくなった全体の API キー({{ legacy_keys.names|join('・') }})が残っています。{% if legacy_keys.imported %}アカウントへの移行は済んでいるので、行を消してください。{% else %}まだどのアカウントにも移していません。サーバーで sudo kiji-admin import-ai-keys &lt;ユーザー名&gt; を実行すると、そのキーを使う利用者のアカウントに移せます。{% endif %}</span></p>
+    {% endif %}
+    {# --- /aikeys --- #}
     {# --- /openai_compat --- #}
     <p class="small backup-status">最後のバックアップ:
       {% if backup.dir_error %}<span class="pill warn">置き場所を読めません</span>

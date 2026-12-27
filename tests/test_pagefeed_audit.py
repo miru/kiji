@@ -13,7 +13,7 @@ import pytest
 from newsreader import fetcher, jobs, opml, pagefeed, pagerule
 from newsreader.db import now_iso
 
-from .conftest import make_user
+from .conftest import give_key, make_user
 from .test_pagefeed import (SITE, FakeAI, S, Site, _ai_on, _doc, _feed, _page_feed, _process, _rule, _setup,  # noqa: F401
                             changed_page, list_page, site, web)
 
@@ -368,18 +368,23 @@ def test_subscribe_converts_only_unused_broken_feed_rows(db, settings, site):
 
 # --- F5: OPML から取り込んだページ監視の AI の利用者ごとの上限・購読時の AI の記録 -------------------
 
-def test_rule_less_page_uses_first_subscribers_ai_quota(db, settings):
+def test_rule_less_page_uses_subscribers_ai_key_and_quota(db, settings):
     fid = _page_feed(db)
     uid = make_user(db, "ito", admin=False)
     db.execute("INSERT INTO subscriptions(user_id, feed_id, created_at) VALUES (?,?,?)", (uid, fid, now_iso()))
     ai = FakeAI()
     s = _ai_on(settings)
+    give_key(db, s, uid)
+
+    def process():  # 定期取得(_fetch_page_feed)と同じく、購読者のキーと回数を使う
+        payer, mine = pagefeed.ai_payer(db, s, fid)
+        return pagefeed.process_page(db, _feed(db, fid), changed_page(), "text/html", URL, mine, ai, user_id=payer)
     for _ in range(pagefeed.AI_USER_DAILY):
         db.execute("INSERT INTO page_ai_log(feed_id, user_id, at) VALUES (NULL, ?, ?)", (uid, now_iso()))
-    out = _process(db, s, fid, changed_page(), ai)
+    out = process()
     assert not out.ok and ai.calls == []
     db.execute("DELETE FROM page_ai_log")
-    out = _process(db, s, fid, changed_page(), ai)
+    out = process()
     assert out.ok and len(ai.calls) == 1
     assert db.one("SELECT user_id, feed_id FROM page_ai_log")[:] == (uid, fid)
 

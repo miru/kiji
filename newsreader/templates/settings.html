@@ -7,7 +7,7 @@
   {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
 
   <nav class="tabs">
-    <a href="#profile">興味プロファイル</a><a href="#reading">読み方</a><a href="#display">表示</a><a href="#watch">注目語</a><a href="#mute">表示しない語</a><a href="#websearch">Web 検索</a><a href="#share">共有</a>{% if notify_on %}<a href="#notify">脆弱性の通知</a>{% endif %}<a href="#cleanup">整理の候補</a><a href="#subs">購読フィード</a>{# --- twofa --- #}<a href="#twofa">2 段階認証</a>{# --- /twofa --- #}{# --- passkey --- #}<a href="#passkeys">パスキー</a>{# --- /passkey --- #}<a href="#opml">取り込み・書き出し</a><a href="{{ root }}/password">パスワード</a>
+    <a href="#profile">興味プロファイル</a><a href="#ai-keys">AI の API キー</a><a href="#reading">読み方</a><a href="#display">表示</a><a href="#watch">注目語</a><a href="#mute">表示しない語</a><a href="#websearch">Web 検索</a><a href="#share">共有</a>{% if notify_on %}<a href="#notify">脆弱性の通知</a>{% endif %}<a href="#cleanup">整理の候補</a><a href="#subs">購読フィード</a>{# --- twofa --- #}<a href="#twofa">2 段階認証</a>{# --- /twofa --- #}{# --- passkey --- #}<a href="#passkeys">パスキー</a>{# --- /passkey --- #}<a href="#opml">取り込み・書き出し</a><a href="{{ root }}/password">パスワード</a>
   </nav>
 
   <section id="profile" class="card">
@@ -23,15 +23,23 @@
     </form>
     <form method="post" action="{{ root }}/settings/profile/ai" class="inline-form">
       <input type="hidden" name="csrf" value="{{ user.csrf }}">
-      {# --- openai_compat --- 使うサービスが設定済みでも NEWS_AI_ENABLED=false なら「無効にしてある」と出す #}
-      {% set ai_ready = (settings.has_anthropic_key if settings.ai_provider != 'openai_compat' else (settings.openai_compat_base_url and settings.openai_compat_model)) %}
-      {% set ai_off_reason = 'サーバーの設定(NEWS_AI_ENABLED)で無効にしてあります' if ai_ready else ('OpenAI 互換 API の接続先またはモデルが未設定です' if settings.ai_provider == 'openai_compat' else 'API キーまたは接続先が未設定です') %}
-      <button class="btn ghost" type="submit" {% if not ai_enabled %}disabled title="AI が無効です({{ ai_off_reason }})"{% endif %}>
+      <button class="btn ghost" type="submit" {% if not ai_enabled %}disabled title="AI を使えません({{ ai.reason }})"{% endif %}>
         最近の反応から AI で書き直す
       </button>
-      <span class="muted small">{% if ai_enabled %}興味あり・あとで読む・興味なしを付けた記事をもとに提案します(上書き保存されます)。{% else %}AI 判定は無効です({{ ai_off_reason }})。ローカル判定のみで動作しています。{% endif %}</span>
+      <span class="muted small">{% if ai_enabled %}興味あり・あとで読む・興味なしを付けた記事をもとに提案します(上書き保存されます)。{% else %}AI を使えません({{ ai.reason }})。おすすめはローカル判定だけで選びます。{% endif %}</span>
     </form>
   </section>
+
+  {# --- aikeys --- #}
+  <section id="ai-keys" class="card">
+    <h2>AI の API キー {% if ai.ready %}<span class="pill ok">使えます</span>{% else %}<span class="pill warn">AI を使えません</span>{% endif %}</h2>
+    <p class="muted">おすすめの AI 判定・翻訳・要点などは、利用者がそれぞれ登録した API キーで動きます(費用もそれぞれの契約に請求されます)。</p>
+    {% for s in ai.services if s.error or s.broken %}
+    <p class="small err">{{ s.label }}: {{ '保存したキーを読み出せません。登録し直してください。' if s.broken else s.error }}</p>
+    {% endfor %}
+    <p><a class="btn ghost" href="{{ root }}/settings/ai-keys">API キーの管理</a></p>
+  </section>
+  {# --- /aikeys --- #}
 
   <section id="reading" class="card">
     <h2>読み方</h2>
@@ -61,21 +69,17 @@
       {% if translate_provider %}
       <p class="muted small">見出しは記事の取得時にまとめて翻訳し、原題も小さく表示します。本文は記事画面の「日本語に翻訳」で翻訳でき、翻訳した結果は保存して再利用します。</p>
       {% else %}
-      <p class="muted small">翻訳サービスの API キーが設定されていないため、現在は翻訳されません。</p>
+      <p class="muted small">翻訳に使える API キーを登録していないため、新しい翻訳は行いません(<a href="{{ root }}/settings/ai-keys">AI の API キー</a>で登録できます。保存済みの翻訳は表示します)。</p>
       {% endif %}
-      {% if user.is_admin %}
       <label class="engine">
-        <span>翻訳エンジン(全員共通)</span>
+        <span>翻訳エンジン</span>
         <select name="translate_provider" {% if not translate_provider %}disabled{% endif %}>
           {% for name, label, ok in providers %}
-          <option value="{{ name }}" {{ 'selected' if name == translate_provider }} {{ '' if ok else 'disabled' }}>{{ label }}{{ '' if ok else ('(AI は OpenAI 互換に設定)' if name == 'claude' and settings.ai_provider == 'openai_compat' else '(キー未設定)') }}</option>
+          <option value="{{ name }}" {{ 'selected' if name == translate_provider }} {{ '' if ok else 'disabled' }}>{{ label }}{{ '' if ok else ('(AI は OpenAI 互換を使用中)' if name == 'claude' and ai.provider == 'openai_compat' and ai.usable.claude else '(使えません)') }}</option>
           {% endfor %}
         </select>
       </label>
-      <p class="muted small">API キーはサーバーの /etc/kiji/kiji.env に設定します(ANTHROPIC_API_KEY・DEEPL_API_KEY・GOOGLE_TRANSLATE_API_KEY・OPENAI_API_KEY・GEMINI_API_KEY。OpenAI 互換は NEWS_OPENAI_COMPAT_BASE_URL と NEWS_OPENAI_COMPAT_MODEL)。変更後は再起動が必要です。DeepL と Google 翻訳は機械翻訳、Claude・OpenAI・Gemini・OpenAI 互換は AI による翻訳です。翻訳済みの記事は、エンジンを変えても保存した訳を表示します。</p>
-      {% elif translate_provider %}
-      <p class="muted small">翻訳エンジン: {{ provider_label(translate_provider) }}(管理者が設定します)</p>
-      {% endif %}
+      <p class="muted small"><a href="{{ root }}/settings/ai-keys">AI の API キー</a>に登録したサービスから選べます。DeepL と Google 翻訳は機械翻訳、Claude・OpenAI・Gemini・OpenAI 互換は AI による翻訳です。翻訳済みの記事は、エンジンを変えても保存した訳を表示します。</p>
       <label class="check wrap">
         <input type="checkbox" name="vuln_digest" value="1" {{ 'checked' if user.vuln_digest }}>
         脆弱性関連のニュースを通常の一覧から外し、「脆弱性まとめ」にまとめる
@@ -91,7 +95,7 @@
         同じニュースをまとめる
       </label>
       <p class="muted small">購読している複数のサイトが同じ話題を報じたとき、一覧では 1 件(最初に報じた記事)にまとめ、「ほか N 件」から他のサイトの記事も開けるようにします。見出しの似ている度合いで判定するため、まとめ損ねることがあります。代表の記事を開いても、まとめた他の記事は既読になりません。</p>
-      {% if settings.ai_enabled and settings.summary_daily_limit > 0 %}
+      {% if summary_available %}
       <label class="check wrap">
         <input type="checkbox" name="summary_auto" value="1" {{ 'checked' if user.summary_auto }}>
         記事を開いたら、要点(AI)を自動で表示する
@@ -156,10 +160,10 @@
     <p class="muted">興味プロファイルと最近の反応をもとに、購読していないサイトからも AI(Claude)が Web 検索でおすすめ記事を探し、トップページの「Web で見つけたおすすめ」に表示します。</p>
     {% if not web.available %}
     {# --- openai_compat --- #}
-    {% if settings.ai_provider == 'openai_compat' %}
-    <p class="muted small">この機能は使えません。Web 検索は Claude でだけ使えますが、AI 機能は OpenAI 互換 API で動かす設定になっています。</p>
+    {% if ai.ready and ai.provider == 'openai_compat' %}
+    <p class="muted small">この機能は使えません。Web 検索は Claude でだけ使えますが、AI 機能は OpenAI 互換 API で動かしています(<a href="{{ root }}/settings/ai-keys">AI の API キー</a>)。</p>
     {% else %}
-    <p class="flash error">この機能は使えません。Claude API キー(ANTHROPIC_API_KEY)が設定されていないか、AI が無効になっています{% if settings.web_search_daily_limit <= 0 %}(サーバーの検索回数の上限が 0 です){% endif %}。</p>
+    <p class="flash error">この機能は使えません。Claude の API キーが登録されていないか(<a href="{{ root }}/settings/ai-keys">AI の API キー</a>)、AI が無効になっています{% if settings.web_search_daily_limit <= 0 %}(サーバーの検索回数の上限が 0 です){% endif %}。</p>
     {% endif %}
     {# --- /openai_compat --- #}
     {% endif %}
@@ -177,7 +181,7 @@
         検索はトップページを開いたときに裏で始まり、ページの表示は待たせません。前回の検索から {{ settings.web_search_interval_hours|round(1)|replace('.0', '') }} 時間たつまでは自動では検索しません(トップページの「今すぐ探す」で、上限の範囲内ならすぐに検索できます)。
         1 回の検索で最大 {{ settings.web_search_per_run }} 回まで Web 検索します。上限はサーバー側で最大 {{ settings.web_search_daily_limit }} 回です。
       </p>
-      <p class="muted small">費用: Claude API の Web 検索は 1,000 回あたり 10 ドル(1 回あたり 1 セント)で、これに検索結果を読むためのトークン料金が加わります。API キーの持ち主に請求されます。</p>
+      <p class="muted small">費用: Claude API の Web 検索は 1,000 回あたり 10 ドル(1 回あたり 1 セント)で、これに検索結果を読むためのトークン料金が加わります。あなたの API キーの契約に請求されます。</p>
       {% if web.available and user.web_search %}
       <p class="muted small">直近 24 時間の検索: {{ web.used }} 回 / {{ web.limit }} 回{% if web.last %} · 前回 {{ web.last.started_at|ago }}({{ {'ok': '完了', 'error': '失敗', 'running': '検索中'}.get(web.last.status, web.last.status) }}{% if web.last.status == 'ok' %}、{{ web.last.found }} 件{% endif %}){% endif %}</p>
       {% endif %}

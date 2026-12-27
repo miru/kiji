@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -30,6 +30,8 @@ class Settings:
     pick_window_hours: int
     # Claude API
     anthropic_model: str
+    # AI 機能を使うか。load_settings() の値は管理者の停止スイッチ(NEWS_AI_ENABLED)で、利用者ごとに実際に使えるかは
+    # aikeys.for_user() が、その人のキーの有無と合わせて決める
     ai_enabled: bool
     ai_batch_size: int
     ai_max_articles_per_run: int
@@ -37,9 +39,9 @@ class Settings:
     ai_daily_limit: int
     # 本文の翻訳: 利用者 1 人あたり 24 時間の上限(保存済みの翻訳の表示は数えない)
     translate_daily_limit: int
-    # 見出しの翻訳: 全体で 24 時間の上限
+    # 見出しの翻訳: 利用者 1 人(1 つの API キー)あたり 24 時間の上限
     title_translate_daily_limit: int
-    # 脆弱性まとめ: AI で要約などを付ける記事数の 24 時間の上限(全体。0 で AI を使わない)
+    # 脆弱性まとめ: AI で要約などを付ける記事数の 24 時間の上限(利用者 1 人あたり。0 で AI を使わない)
     vuln_ai_daily_limit: int
     # 脆弱性まとめに表示する期間の既定(日)
     vuln_digest_days: int
@@ -50,14 +52,10 @@ class Settings:
     web_search_interval_hours: float
     web_search_picks: int
     web_search_model: str
-    # Claude 以外の翻訳サービスの API キーとモデル(キーがあるものを設定画面で選べる)
-    deepl_api_key: str
-    google_translate_api_key: str
-    openai_api_key: str
-    gemini_api_key: str
+    # Claude 以外の翻訳サービスのモデル(API キーは下の「利用者ごとの API キー」)
     openai_model: str
     gemini_model: str
-    # 設定画面で選ぶまでの既定の翻訳サービス(claude / deepl / google / openai / gemini)
+    # 利用者が設定画面で選ぶまでの既定の翻訳サービス(claude / deepl / google / openai / gemini / openai_compat)
     translate_provider: str
     # Cookie に Secure 属性を付ける(HTTPS 配下で運用するとき true)
     cookie_secure: bool
@@ -87,14 +85,22 @@ class Settings:
     # CISA の「悪用が確認された脆弱性」(KEV)の一覧の取得元。空なら取得しない
     kev_url: str = ""
     # --- openai_compat ---
-    # AI 機能(おすすめの AI 判定・プロファイルの書き直し・要点・脆弱性の要約など)に使うサービス(claude / openai_compat)
+    # AI 機能(おすすめの AI 判定・プロファイルの書き直し・要点・脆弱性の要約など)に使うサービス(claude / openai_compat)。
+    # load_settings() の値は、利用者が選んでいないときの既定
     ai_provider: str = "claude"
-    # Claude API キー(ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN)があるか(Web 検索は Claude でだけ使える)
-    has_anthropic_key: bool = False
-    # OpenAI 互換 Chat Completions API の接続先(例 http://127.0.0.1:11434/v1)・API キー(任意)・モデル
+    # --- 利用者ごとの API キー --- load_settings() では常に空。aikeys.for_user() が、その利用者のキーだけを入れる
+    anthropic_api_key: str = field(default="", repr=False)
+    has_anthropic_key: bool = False  # Claude のキーがあるか(Web 検索は Claude でだけ使える)
+    openai_compat_api_key: str = field(default="", repr=False)
+    deepl_api_key: str = field(default="", repr=False)
+    google_translate_api_key: str = field(default="", repr=False)
+    openai_api_key: str = field(default="", repr=False)
+    gemini_api_key: str = field(default="", repr=False)
+    # OpenAI 互換 Chat Completions API の接続先(例 http://127.0.0.1:11434/v1)・モデルと、
+    # 使うのに利用者ごとの API キーが要る接続先か(偽なら、キーを登録していない利用者も使える)
     openai_compat_base_url: str = ""
-    openai_compat_api_key: str = ""
     openai_compat_model: str = ""
+    openai_compat_key_required: bool = False
     # 1 回の呼び出しの待ち時間の上限(秒)
     openai_compat_timeout: float = 300.0
     # 構造化出力の方式(schema / json_object / prompt)
@@ -323,15 +329,26 @@ def _float_env(name: str, default: float | None, minimum: float = 0.0) -> float 
     return max(minimum, value)
 
 
-def _ai_provider(raw: str, has_key: bool, compat_ready: bool) -> str:
+def _ai_provider(raw: str) -> str:
+    """利用者が選んでいないときの既定。空なら claude(Claude のキーが無い利用者は、使えれば OpenAI 互換になる。
+    aikeys.for_user)。"""
     raw = (raw or "").strip().lower().replace("-", "_")
     if raw in ("claude", "openai_compat"):
         return raw
     if raw:
         log.warning("NEWS_AI_PROVIDER の値が不正なため、既定を使います: %r(claude / openai_compat)", raw)
-    if has_key:
-        return "claude"
-    return "openai_compat" if compat_ready else "claude"
+    return "claude"
+
+
+def _on_private_host(url: str) -> bool:
+    """接続先が手元のサーバー(このサーバー・LAN・Tailscale)か。ホスト名の形とアドレスだけで決める(名前は引かない)。"""
+    import ipaddress
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or "").rstrip(".")
+    try:
+        return not ipaddress.ip_address(host).is_global
+    except ValueError:
+        return "." not in host or host.endswith((".localhost", ".local", ".lan", ".internal", ".home.arpa", ".ts.net"))
 
 
 def _choice_env(name: str, allowed: tuple, default: str) -> str:
@@ -351,16 +368,16 @@ def load_settings() -> Settings:
                                                      os.environ.get("NEWS_PASSKEY_RP_ID", ""))
     data_dir = Path(os.environ.get("NEWS_DATA_DIR", "./data")).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
-    has_key = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
     # --- openai_compat ---
     compat_url = _compat_base_url(os.environ.get("NEWS_OPENAI_COMPAT_BASE_URL", ""))
     compat_model = (os.environ.get("NEWS_OPENAI_COMPAT_MODEL") or "").strip()
     if compat_url and not compat_model:
         log.warning("NEWS_OPENAI_COMPAT_MODEL が空のため、OpenAI 互換 API は使いません")
-    compat_ready = bool(compat_url and compat_model)
-    ai_provider = _ai_provider(os.environ.get("NEWS_AI_PROVIDER", ""), has_key, compat_ready)
-    # NEWS_AI_ENABLED の既定: 使うサービスの設定(Claude なら API キー、OpenAI 互換なら接続先とモデル)があれば有効
-    ai_default = has_key if ai_provider == "claude" else compat_ready
+    # インターネット上のサービスなら利用者ごとの API キーが要る、手元のサーバー(Ollama など)なら要らない、を既定にする
+    if (os.environ.get("NEWS_OPENAI_COMPAT_KEY_REQUIRED") or "").strip():
+        compat_key_required = _bool("NEWS_OPENAI_COMPAT_KEY_REQUIRED", True)
+    else:
+        compat_key_required = bool(compat_url) and not _on_private_host(compat_url)
     # --- /openai_compat ---
     return Settings(
         data_dir=data_dir,
@@ -370,7 +387,7 @@ def load_settings() -> Settings:
         retention_days=int(os.environ.get("NEWS_RETENTION_DAYS", "60")),
         pick_window_hours=int(os.environ.get("NEWS_PICK_WINDOW_HOURS", "72")),
         anthropic_model=os.environ.get("NEWS_AI_MODEL", "claude-opus-5-5"),
-        ai_enabled=_bool("NEWS_AI_ENABLED", ai_default),
+        ai_enabled=_bool("NEWS_AI_ENABLED", True),
         ai_batch_size=int(os.environ.get("NEWS_AI_BATCH_SIZE", "40")),
         ai_max_articles_per_run=int(os.environ.get("NEWS_AI_MAX_PER_RUN", "400")),
         ai_daily_limit=int(os.environ.get("NEWS_AI_DAILY_LIMIT", "1500")),
@@ -384,10 +401,6 @@ def load_settings() -> Settings:
         web_search_picks=max(1, int(os.environ.get("NEWS_WEB_SEARCH_PICKS", "6"))),
         web_search_model=(os.environ.get("NEWS_WEB_SEARCH_MODEL", "").strip()
                           or os.environ.get("NEWS_AI_MODEL", "claude-opus-5-5")),
-        deepl_api_key=os.environ.get("DEEPL_API_KEY", "").strip(),
-        google_translate_api_key=os.environ.get("GOOGLE_TRANSLATE_API_KEY", "").strip(),
-        openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
-        gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
         openai_model=os.environ.get("NEWS_OPENAI_MODEL", "gpt-6.2-sol"),
         gemini_model=os.environ.get("NEWS_GEMINI_MODEL", "gemini-3.8-flash"),
         translate_provider=os.environ.get("NEWS_TRANSLATE_PROVIDER", "").strip().lower(),
@@ -412,11 +425,10 @@ def load_settings() -> Settings:
         base_url=normalize_base_url(os.environ.get("NEWS_BASE_URL", "")),
         kev_url=(os.environ.get("NEWS_KEV_URL", KEV_URL) or "").strip(),
         # --- openai_compat ---
-        ai_provider=ai_provider,
-        has_anthropic_key=has_key,
+        ai_provider=_ai_provider(os.environ.get("NEWS_AI_PROVIDER", "")),
         openai_compat_base_url=compat_url,
-        openai_compat_api_key=(os.environ.get("NEWS_OPENAI_COMPAT_API_KEY") or "").strip(),
         openai_compat_model=compat_model,
+        openai_compat_key_required=compat_key_required,
         openai_compat_timeout=_float_env("NEWS_OPENAI_COMPAT_TIMEOUT", 300.0, minimum=1.0),
         openai_compat_json=_choice_env("NEWS_OPENAI_COMPAT_JSON", ("schema", "json_object", "prompt"), "schema"),
         openai_compat_reasoning=_choice_env("NEWS_OPENAI_COMPAT_REASONING",

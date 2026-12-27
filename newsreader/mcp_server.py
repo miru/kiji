@@ -122,7 +122,9 @@ TOOLS: list[dict] = [
     {
         "name": "list_folders",
         "title": "List folders",
-        "description": "List the user's feed folders with the number of unread articles in each.",
+        "description": ("List the user's feed folders with the number of unread articles in each. When the user groups "
+                        "security news separately, it is not counted here (list_unread still returns it, with "
+                        "security_news set)."),
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
         "annotations": {"readOnlyHint": True, "openWorldHint": False},
     },
@@ -152,7 +154,8 @@ TOOLS: list[dict] = [
         "name": "list_unread",
         "title": "List unread articles",
         "description": ("List the user's unread articles in the order the user reads them (newest first unless the "
-                        "user chose oldest first). Articles with the user's muted words and ads are excluded."),
+                        "user chose oldest first). Articles with the user's muted words and ads are excluded. The same url "
+                        "is listed once per page, but can appear again on a later page when two feeds carry it."),
         "inputSchema": {
             "type": "object",
             "properties": {

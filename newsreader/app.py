@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import platform
+import re
 import sqlite3
 import traceback
 from contextlib import asynccontextmanager
@@ -17,6 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
+from starlette.concurrency import run_in_threadpool
 
 from . import (auth, buildinfo, cluster, extract, feedcleanup, jobs, kev, later_add, mute, notify, opml, recommend,
                search, summarize, translate, translators, usage, vuln, websearch)
@@ -25,6 +27,7 @@ from . import display, history  # --- read-history / display-prefs ---
 from . import related, watch  # --- watch / related ---
 from . import share  # --- share ---
 from . import digest, digest_web  # --- digest ---
+from . import aikeys, aikeys_web  # --- aikeys ---
 from . import mcp_server, mcp_web, mcptoken, oauth, oauth_web  # --- mcp ---
 from . import thumbs  # --- thumbs ---
 from .config import Settings, settings as default_settings
@@ -287,6 +290,10 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     async def lifespan(app: FastAPI):
         started["at"] = now_iso()
         buildinfo.write_running(settings.data_dir, build, started["at"])
+        try:  # --- aikeys --- 以前の版の全体の API キー(環境変数)を、管理者のアカウントへ移す
+            aikeys.startup(db, settings)
+        except Exception:
+            log.exception("API key import failed")
         task = None
         if settings.background_jobs:
             task = asyncio.create_task(jobs.scheduler(db, settings))
@@ -547,6 +554,13 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     # ログイン画面に「パスキーでログイン」を出すか(NEWS_PASSKEY_ORIGIN が設定されているとき)
     templates.env.globals["passkey_login"] = passkey.available(settings)
     # --- /passkey ---
+    # --- aikeys --- 利用者ごとの API キー
+    aikeys_web.register(app, db=db, settings=settings, current_user=current_user, check_csrf=check_csrf, render=render)
+
+    def own(user) -> Settings:
+        """この利用者の API キー・サービスの選択を入れた設定。AI・翻訳を呼ぶ処理には、settings ではなくこれを渡す。"""
+        return aikeys.for_user(db, settings, user["id"])
+    # --- /aikeys ---
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request, next: str = "/"):
@@ -841,7 +855,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, folder: str | None = None, feed: int | None = None, view: str = "unread",
-             page: int = 1, after: str | None = None, fragment: int = 0):
+             page: int = 1, after: str | None = None, fragment: int = 0, picked: str | None = None):
         """記事の一覧。fragment=1 は、下までスクロールしたときに続きとして足す記事の行だけを返す(static/app.js)。"""
         user = current_user(request)
         uid = user["id"]
@@ -870,10 +884,13 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         # おすすめは 1 ページ目の上にだけ出す。おすすめに選んだ記事は、どのページでも一覧から外す
         # (1 ページ目だけで外すと、2 ページ目以降の一覧に同じ記事がもう一度出る)。一覧の問い合わせで外すので、
         # 1 ページの件数と「次へ」の有無は、おすすめを除いた一覧で数える
+        # 位置(after)から続けるときは、おすすめを選び直さず、1 ページ目に実際に出した記事(picked)だけを外す。
+        # 読むと(スクロールでの既読を含む)次点の記事が新しいおすすめになるので、選び直して外すと、どこにも
+        # 出していない記事が一覧から抜けてしまう
         has_picks = feed is None and view in ("unread", "all")
         show_picks = page == 1 and cursor is None and has_picks and not fragment
-        pick_rows = picks_for(uid, folder) if has_picks else []
-        pick_ids = {p["id"] for p in pick_rows}
+        pick_rows = picks_for(uid, folder) if has_picks and cursor is None else []
+        pick_ids = ({p["id"] for p in pick_rows} if cursor is None else _picked_ids(picked)) if has_picks else set()
         if pick_ids:
             where = [*where, f"a.id NOT IN ({','.join('?' * len(pick_ids))})"]
             params = [*params, *sorted(pick_ids)]
@@ -885,13 +902,14 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         next_after = None
         if cursor_col and has_more:
             next_after = f"{items[-1][cursor_col.split('.')[1]] or ''}~{items[-1]['id']}"
+        next_picked = ",".join(str(i) for i in sorted(pick_ids)) if next_after else ""
         if fragment:
             # 続きの行だけ(画面の枠・おすすめ・件数などは作らない。読み込んだ側の画面にもうある)
             items = [i for i in items if i["id"] not in pick_ids]
             items, clusters = group_list(uid, user, view, [], items)[1:]
             return render(request, "_list_more.html", user, items=items, clusters=clusters, view=view,
                           watched=watch.marked_ids(db, uid, [], items, clusters),
-                          more_url=more_url(folder, feed, view, next_after))
+                          more_url=more_url(folder, feed, view, next_after, next_picked))
         # 脆弱性まとめのカード(一覧から外した脆弱性ニュースの要点)
         vuln_card = None
         # フォルダの画面には出さない(脆弱性まとめはフォルダと同列の項目で、フォルダの中身ではない)
@@ -905,9 +923,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         picks = pick_rows if show_picks else []
         # Web で見つけたおすすめ: トップページを開いたときに、条件を満たしていれば裏で検索を始める
         web = None
-        if show_picks and folder is None and user["web_search"] and websearch.available(settings):
-            websearch.maybe_start(db, settings, user)
-            web = web_context(user)
+        if show_picks and folder is None and user["web_search"] and websearch.available(mine := own(user)):
+            websearch.maybe_start(db, mine, user)
+            web = web_context(user, mine)
         feed_row = db.one("SELECT f.id, COALESCE(NULLIF(s.title,''), f.title) AS title, f.site_url FROM feeds f "
                           "JOIN subscriptions s ON s.feed_id = f.id AND s.user_id = ? WHERE f.id = ?",
                           (uid, feed)) if feed is not None else None
@@ -942,7 +960,8 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             later_done_total=later_total, later_tab_total=later_tab_total, later_upto=now_iso(),
             picks=picks, items=[i for i in items if i["id"] not in pick_ids] if show_picks else items, clusters=clusters,
             folders=folders_for(uid), folder=folder, feed=feed_row, view=view, page=page, has_more=has_more,
-            next_after=next_after, by_cursor=cursor is not None, more_url=more_url(folder, feed, view, next_after),
+            next_after=next_after, next_picked=next_picked, by_cursor=cursor is not None,
+            more_url=more_url(folder, feed, view, next_after, next_picked),
             ad_count=ad_count, last_job=last_job["finished_at"] if last_job else None, muted_count=muted_count,
             watched=watched,
             has_subs=bool(db.one("SELECT 1 FROM subscriptions WHERE user_id = ?", (uid,))),
@@ -962,29 +981,31 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         return cluster.group_page(picks, items, by_story=by_story,
                                   extra=cluster.visible_members(db, uid, shared) if shared else ())
 
-    def more_url(folder: str | None, feed: int | None, view: str, next_after: str | None) -> str | None:
+    def more_url(folder: str | None, feed: int | None, view: str, next_after: str | None,
+                 next_picked: str = "") -> str | None:
         """下までスクロールしたときに続きを読み込む URL(アプリの中のパス。続きが無ければ None)。"""
         if not next_after:
             return None
         q = ([("folder", folder)] if folder is not None else []) + ([("feed", str(feed))] if feed is not None else [])
-        return "/?" + urlencode([*q, ("view", view), ("after", next_after), ("fragment", "1")])
+        q += [("view", view), ("after", next_after)] + ([("picked", next_picked)] if next_picked else [])
+        return "/?" + urlencode([*q, ("fragment", "1")])
 
     # --- Web で見つけたおすすめ -------------------------------------------------
 
-    def web_context(user) -> dict:
+    def web_context(user, mine: Settings) -> dict:
         picks = websearch.recent_picks(db, user["id"])
         words = mute.user_words(db, user["id"])
         if words:  # ミュート語を見出し・訳・説明に含むものは出さない
             picks = [p for p in picks if not mute.matched(words, p["title"], p["title_ja"], p["summary"])]
-        return {**websearch.status(db, settings, user), "picks": picks}
+        return {**websearch.status(db, mine, user), "picks": picks}
 
     @app.get("/web-picks/section", response_class=HTMLResponse)
     def web_picks_section(request: Request):
         """トップページの「Web で見つけたおすすめ」欄だけを返す(検索が終わったら JS が差し替える)。"""
         user = current_user(request)
-        if not user["web_search"] or not websearch.available(settings):
+        if not user["web_search"] or not websearch.available(mine := own(user)):
             return HTMLResponse("")
-        return render(request, "_webpicks.html", user, web=web_context(user))
+        return render(request, "_webpicks.html", user, web=web_context(user, mine))
 
     @app.get("/api/web-picks/status")
     def web_picks_status(request: Request):
@@ -996,10 +1017,10 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         """「今すぐ探す」: 再検索の間隔を待たずに検索する(24 時間の上限は守る)。"""
         user = current_user(request)
         check_csrf(request, user, csrf)
-        result = websearch.maybe_start(db, settings, user, force=True)
+        result = websearch.maybe_start(db, own(user), user, force=True)
         msg = {"limit": "24 時間あたりの Web 検索の上限に達しています。しばらくしてからお試しください。",
                "disabled": "Web 検索は設定でオフになっています。",
-               "unavailable": "Web 検索は使えません(Claude API キーが設定されていません)。"}.get(result)
+               "unavailable": "Web 検索は使えません(設定の「AI の API キー」に Claude のキーが登録されていないか、AI が無効です)。"}.get(result)
         return flash_redirect(user, "/#web-picks", msg=msg)
 
     @app.post("/api/web-picks/{pick_id}/{action}")
@@ -1035,7 +1056,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         unread_total = len(unread_ids(uid, "vuln", folder, None, upto))
         return render(request, "vuln.html", user, days=vdays, stats=vuln.stats(vdays), view=view, period=days,
                       folder=folder, feed=None, folders=folders_for(uid), upto=upto,
-                      unread_total=unread_total, ai_enabled=settings.ai_enabled and settings.vuln_ai_daily_limit > 0,
+                      unread_total=unread_total, ai_enabled=own(user).ai_enabled and settings.vuln_ai_daily_limit > 0,
                       default_days=settings.vuln_digest_days)
 
     # --- digest --- 未読ダイジェスト(digest_web.py)
@@ -1097,10 +1118,13 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             except Exception:
                 log.exception("related articles failed")
         # --- /related ---
+        mine = own(user)
         return render(request, "reader.html", user, a=a, body=art, folders=folders_for(user["id"]), later=later,
                       later_nav=len(queue), related=rel,
                       watched=watch.marked_ids(db, user["id"], [a]),  # --- watch ---
-                      foreign=foreign, translate_available=translate.current_provider(db, settings) is not None,
+                      foreign=foreign, translate_available=translate.current_provider(mine) is not None,
+                      # 保存済みの要点は、自分の API キーが無くても表示できる
+                      summary_on=summarize.available(mine) or summarize.cached_summary(db, article_id) is not None,
                       trans_cached=foreign and translate.cached_translation(db, article_id) is not None)
 
     # --- thumbs --- 記事一覧のサムネイル。この利用者に見える記事だけ、縮小して保存した画像を返す
@@ -1120,7 +1144,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         })
 
     @app.post("/api/articles/{article_id}/opened")
-    async def article_opened(request: Request, article_id: int):
+    def article_opened(request: Request, article_id: int):
         """一覧の「元記事を開く」で元記事を開いたことを記録する(既読にはしない。フィードの整理の候補に使う)。"""
         user = current_user(request)
         check_csrf(request, user, None)
@@ -1151,7 +1175,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         check_csrf(request, user, None)
         if own_article(user["id"], article_id) is None:
             raise HTTPException(404)
-        result = await asyncio.to_thread(translate.translate_article, db, article_id, user["id"], settings)
+        result = await asyncio.to_thread(translate.translate_article, db, article_id, user["id"], own(user))
         return JSONResponse(result)
 
     @app.post("/api/articles/{article_id}/summary")
@@ -1161,7 +1185,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         check_csrf(request, user, None)
         if own_article(user["id"], article_id) is None:
             raise HTTPException(404)
-        result = await asyncio.to_thread(summarize.summarize_article, db, article_id, user["id"], settings)
+        result = await asyncio.to_thread(summarize.summarize_article, db, article_id, user["id"], own(user))
         return JSONResponse(result)
 
     @app.post("/api/articles/{article_id}/state")
@@ -1169,6 +1193,11 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         user = current_user(request)
         check_csrf(request, user, None)
         data = await _json_object(request)
+        # 書き込みは別の処理(フィードの取得など)のロックを待つことがある。待つ間に、ほかの要求まで
+        # 止めないよう、スレッドで行う(下の mark_read も同じ)
+        return await run_in_threadpool(set_state, user, article_id, data)
+
+    def set_state(user, article_id: int, data: dict) -> dict:
         # --- robust-input --- 値の型を確かめる。真偽の欄は JSON の true / false だけ("false" などの文字列を
         # 真として扱わない)、feedback は -1・0・1 の整数だけ(static/app.js が送るのはこの形)
         for key in ("starred", "later_done", "read", "hidden"):
@@ -1211,6 +1240,14 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                     """INSERT INTO user_articles(user_id, article_id, read_at) VALUES (?,?,?)
                        ON CONFLICT(user_id, article_id) DO UPDATE SET read_at = excluded.read_at""",
                     (user["id"], sid, ts),
+                )
+        if "feedback" in data:
+            # 「興味なし」にした記事と同じ記事が、別のフィードの行でおすすめに出てこないようにする
+            for sid in with_same_url(user["id"], [article_id])[1:]:
+                db.execute(
+                    """INSERT INTO user_articles(user_id, article_id, feedback) VALUES (?,?,?)
+                       ON CONFLICT(user_id, article_id) DO UPDATE SET feedback = excluded.feedback""",
+                    (user["id"], sid, data["feedback"]),
                 )
         row = db.one("SELECT starred, later_done_at, feedback, read_at, hidden FROM user_articles "
                      "WHERE user_id = ? AND article_id = ?", (user["id"], article_id))
@@ -1328,6 +1365,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         user = current_user(request)
         check_csrf(request, user, None)
         data = await _json_object(request)
+        return await run_in_threadpool(mark_ids_read, user, data)
+
+    def mark_ids_read(user, data: dict) -> dict:
         # --- robust-input --- ids は整数(JSON の数値)の配列だけ。真偽値・小数・文字列や、SQLite の整数に
         # 入らない値は受け付けない(static/app.js が送るのは記事 ID の数値の配列)
         raw_ids = data.get("ids", [])
@@ -1406,7 +1446,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     async def rescore(request: Request):
         user = current_user(request)
         check_csrf(request, user, None)
-        result = await asyncio.to_thread(recommend.rescore_user, db, user["id"], settings)
+        result = await asyncio.to_thread(recommend.rescore_user, db, user["id"], own(user))
         return result
 
     # --- 設定 -----------------------------------------------------------------
@@ -1434,17 +1474,18 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         grouped: dict[str, list] = {}
         for s in subs:
             grouped.setdefault(s["folder"], []).append(s)
+        mine = own(user)
         return render(request, "settings.html", user, grouped=grouped, sub_count=len(subs),
                       folder_names=sorted(grouped.keys()),
                       passkey_count=passkey.count_for_user(db, user["id"]),  # --- passkey ---
                       mcp_count=mcptoken.count_for_user(db, user["id"]) + oauth.grant_count(db, user["id"]),  # --- mcp ---
                       default_profile=recommend.profile_from_subscriptions(db, user["id"]),
-                      ai_enabled=settings.ai_enabled,
-                      providers=[(name, label, translators.configured(settings, name))
+                      ai=aikeys.overview(db, settings, user["id"]), ai_enabled=mine.ai_enabled,  # --- aikeys ---
+                      summary_available=summarize.available(mine),
+                      providers=[(name, label, translators.configured(mine, name))
                                  for name, label in translators.PROVIDERS],
-                      translate_provider=translate.current_provider(db, settings),
-                      provider_label=translate.provider_label,
-                      web=websearch.status(db, settings, user),
+                      translate_provider=translate.current_provider(mine),
+                      web=websearch.status(db, mine, user),
                       mute_max_words=mute.MAX_WORDS, mute_max_len=mute.MAX_LEN,
                       cleanup=feedcleanup.candidates(db, user["id"], settings.retention_days),
                       cleanup_ready=cleanup_ready_label(),
@@ -1477,9 +1518,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                      list_order: str = Form(""), csrf: str = Form(None)):
         user = current_user(request)
         check_csrf(request, user, csrf)
-        # 翻訳エンジンは全員共通なので管理者だけが変えられる(API キーがあるものだけ)
-        if translate_provider and user["is_admin"] and translate_provider in translators.available(settings):
-            translate.set_provider(db, translate_provider)
+        mine = own(user)
+        if translate_provider and translate_provider in translators.available(mine):  # 自分の API キーで使えるものだけ
+            translate.set_provider(db, user["id"], translate_provider)
         new_vuln = 1 if vuln_digest == "1" else 0
         db.execute(
             "UPDATE users SET mark_read_on_scroll = ?, translate_titles = ?, translate_body_auto = ?, vuln_digest = ? "
@@ -1487,7 +1528,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             (1 if scroll_read == "1" else 0, 1 if translate_titles == "1" else 0,
              1 if translate_body_auto == "1" else 0, new_vuln, user["id"]),
         )
-        if summarize.available(settings):  # 機能が使えないときは欄を出さないので、値を変えない
+        if summarize.available(mine):  # 機能が使えないときは欄を出さないので、値を変えない
             db.execute("UPDATE users SET summary_auto = ? WHERE id = ?", (1 if summary_auto == "1" else 0, user["id"]))
         db.execute("UPDATE users SET cluster_news = ? WHERE id = ?", (1 if cluster_news == "1" else 0, user["id"]))
         db.execute("UPDATE users SET show_thumbs = ? WHERE id = ?", (1 if show_thumbs == "1" else 0, user["id"]))  # --- thumbs ---
@@ -1531,11 +1572,12 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     async def refine_profile(request: Request, csrf: str = Form(None)):
         user = current_user(request)
         check_csrf(request, user, csrf)
-        if not settings.ai_enabled:
-            return flash_redirect(user, "/settings#profile", error="AI が無効です(API キー未設定)。")
+        mine = own(user)
+        if not mine.ai_enabled:
+            return flash_redirect(user, "/settings#profile", error="AI を使えません(設定の「AI の API キー」を確かめてください)。")
         profile = user["interest_profile"] or recommend.profile_from_subscriptions(db, user["id"])
         try:
-            new = await asyncio.to_thread(recommend.ai_refine_profile, db, user["id"], profile, settings)
+            new = await asyncio.to_thread(recommend.ai_refine_profile, db, user["id"], profile, mine)
         except Exception as e:
             log.warning("profile refine failed: %s", e)
             new = None
@@ -1575,7 +1617,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             # --- pagefeed ---
             # フィードが無いサイトは、ページを監視して購読するかを尋ねる
             return render(request, "page_offer.html", user, page_url=found.url, folder=folder.strip(),
-                          title=title.strip(), ai_enabled=settings.ai_enabled and settings.page_ai_daily_limit > 0)
+                          title=title.strip(), ai_enabled=own(user).ai_enabled and settings.page_ai_daily_limit > 0)
             # --- /pagefeed ---
         elif found.kind == "found" and len(found.candidates) > 1:
             # 候補が複数あるときは利用者に選んでもらう(選んだ URL でこの処理をもう一度通る)
@@ -1613,7 +1655,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         user = current_user(request)
         check_csrf(request, user, csrf)
         from . import pagefeed
-        res = await pagefeed.subscribe(db, settings, user["id"], url, folder, title)
+        res = await pagefeed.subscribe(db, own(user), user["id"], url, folder, title)
         if not res.ok:
             return flash_redirect(user, "/settings#subs", error=res.message)
         if not jobs.is_running():
@@ -1760,9 +1802,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                       running=jobs.is_running(), msg=msg, temp=temp, ai_usage=usage.summary(db, settings=settings),
                       usage_retention=usage.RETENTION_DAYS,
                       # --- openai_compat ---
-                      ai_host=openai_compat.base_host(settings) if openai_compat.active(settings) else "",
-                      web_search_ok=websearch.available(settings),
+                      ai_host=openai_compat.base_host(settings) if openai_compat.configured(settings) else "",
                       # --- /openai_compat ---
+                      legacy_keys=aikeys.legacy_state(db),  # --- aikeys ---
                       backup=backup.status(db, settings), human_size=backup.human_size,
                       server=server_status())
 
@@ -2114,6 +2156,13 @@ async def _json_object(request: Request) -> dict:
         raise HTTPException(400, "送信内容が不正です。")
     return data
 # --- /robust-input ---
+
+
+def _picked_ids(value: str | None) -> set[int]:
+    """一覧の続きの picked(1 ページ目のおすすめに出した記事の ID をコンマで並べたもの)。形が違えば空。"""
+    if not value or not re.fullmatch(r"[0-9]{1,18}(,[0-9]{1,18}){0,%d}" % (PICKS - 1), value):
+        return set()
+    return {int(i) for i in value.split(",")}
 
 
 def _list_cursor(value: str | None) -> tuple[str, int] | None:

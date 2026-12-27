@@ -3,6 +3,7 @@
 recommend._create から呼ばれ、Claude の応答と同じ形(stop_reason・content[].text・usage・model)の
 オブジェクトを返す。recommend._response_json や利用量の記録は、そのまま使える。
 
+- API キーは利用者ごとに登録したもの(aikeys.py)。接続先は利用者には変えさせない。
 - 接続先(NEWS_OPENAI_COMPAT_BASE_URL)は管理者が設定するもので、多くはサーバー自身・LAN・Tailscale 上にあるため、
   netguard(フィード取得用の SSRF 対策)は掛けない。その代わり、http(s) だけを受け付け、利用者情報(user:pass@)・
   クエリ・フラグメントを含む URL は設定の時点で拒否し(config.py)、リダイレクトは追わない。API キーは
@@ -147,7 +148,7 @@ def _error_message(settings: Settings, status: int, text: str) -> str:
     """HTTP エラーの、利用者に見せてよい説明(サーバーの応答本文はそのまま出さず、分かる原因だけを示す)。"""
     head = f"OpenAI 互換 API がエラーを返しました(HTTP {status})。"
     if status in (401, 403):
-        return head + "API キーを確認してください(NEWS_OPENAI_COMPAT_API_KEY)。"
+        return head + "API キーを確認してください(設定の「AI の API キー」)。"
     if _MAXTOK_HINT_RE.search(text) and (_UNSUPPORTED_RE.search(text) or "max_completion_tokens" in text.lower()):
         other = "max_tokens" if settings.openai_compat_max_tokens_param == "max_completion_tokens" else "max_completion_tokens"
         return head + (f"出力の上限(max_tokens など)の指定が受け付けられませんでした。NEWS_OPENAI_COMPAT_MAX_TOKENS_PARAM={other} にするか、"
@@ -215,7 +216,9 @@ def _post_once(settings: Settings, body: dict, deadline: float) -> dict:
         raise OpenAICompatError(f"OpenAI 互換 API がリダイレクトを返しました(HTTP {status})。接続先の URL を確認してください。")
     if status >= 400:
         text = _redact(settings, raw[:4000].decode("utf-8", "replace"))
-        log.warning("OpenAI-compatible API HTTP %s: %s", status, text[:500])
+        # キーが原因のときの本文は、キーの一部を含むことがあるので、ログに出さない
+        bad_key = usage.key_error("openai_compat", status)
+        log.warning("OpenAI-compatible API HTTP %s: %s", status, "(API key error)" if bad_key else text[:500])
         if _is_format_rejection(status, text, body):
             raise _FormatRejected(status, text)
         raise OpenAICompatError(_error_message(settings, status, text))

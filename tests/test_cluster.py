@@ -305,3 +305,19 @@ def test_assign_skips_common_tokens(db, monkeypatch):
     b = _article(db, feeds[1], BUDGET_B, 0.3)
     cluster.assign(db)
     assert _cid(db, b) == a
+
+
+def test_dates_are_compared_as_dates():
+    """「1月1日」と「1月2日」は別の日付。月・日の数字がほかの数字と偶然一致しても、同じ話題の手がかりにしない。"""
+    shop = "架空ショップ、1月1日より「お正月キャンペーン」を開催 「サンプルウォッチ 12」と「サンプルバッズ 3」が2027円オフ"
+    maker = "サンプル初売り2027が1月2日から! サンプルウォッチ 12とSE 3は8,000円分のギフトカード"
+    assert not cluster.similar_titles(shop, maker)
+    # 同じ日付なら手がかりになる
+    assert cluster.similar_titles("「架空市場 初売り」1月3日9時から 福袋やポイントアップキャンペーンも",
+                                  "年始の買い物、1月3日9時まで待つ? 架空市場 初売りは福袋やPCの特集も")
+    # 書き方が違う同じ日付(12/28 と 12月28日、28日)は食い違いにしない
+    assert cluster.features("12/28発売").numbers == cluster.features("12月28日発売").numbers
+    assert not cluster.features("28日発売").numbers - cluster.features("12月28日発売").numbers
+    # 期間(3日間)や分数・比は日付ではない
+    assert "#3" in cluster.features("3日間限定のセール").numbers
+    assert "#24" in cluster.features("24/7 サポート").numbers

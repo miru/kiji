@@ -126,16 +126,30 @@ def _candidates(db: Database, user_id: int, since_iso: str, exclude_vuln: bool =
 
 
 def _signals(db: Database, user_id: int):
-    """利用者の反応(直近 90 日)。"""
+    """利用者の反応(直近 90 日)。
+
+    同じ URL の記事(別のフィードの行)に付いた同じ評価は、1 回だけ数える(片方の feedback を 0 にして返す)。
+    """
     since = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
-    return db.query(
-        """SELECT a.id, a.title, a.title_ja, a.text_snippet, ua.feedback, ua.starred, ua.read_at, ua.hidden,
+    rows = db.query(
+        """SELECT a.id, a.url_base, a.title, a.title_ja, a.text_snippet, ua.feedback, ua.starred, ua.read_at, ua.hidden,
                   (SELECT MIN(af.feed_id) FROM article_feeds af WHERE af.article_id = a.id) AS feed_id
            FROM user_articles ua JOIN articles a ON a.id = ua.article_id
            WHERE ua.user_id = ? AND (ua.feedback != 0 OR ua.starred = 1 OR ua.read_at IS NOT NULL OR ua.hidden = 1)
-             AND COALESCE(ua.read_at, a.published_at) >= ?""",
+             AND COALESCE(ua.read_at, a.published_at) >= ?
+           ORDER BY a.id""",
         (user_id, since),
     )
+    seen: set[tuple[str, int]] = set()
+    out = []
+    for row in map(dict, rows):
+        if row["feedback"] and row["url_base"]:
+            if (row["url_base"], row["feedback"]) in seen:
+                row["feedback"] = 0
+            else:
+                seen.add((row["url_base"], row["feedback"]))
+        out.append(row)
+    return out
 
 
 def compute_local_scores(db: Database, user_id: int, profile: str, candidates,
@@ -284,16 +298,28 @@ AI_SCHEMA = {
 _FALLBACK_MODELS = ("claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1")
 
 
-def _client():
+class NoApiKey(Exception):
+    """使う利用者の Claude の API キーが登録されていない。"""
+
+
+def _client(settings: Settings):
+    """settings(aikeys.for_user の結果)のキーで Claude を呼ぶクライアント。OpenAI 互換で動かすときは使わないので None。
+
+    キーが無いときに引数なしで作ると、SDK が環境変数やサーバーのプロファイルのキーを探して使ってしまうので、例外にする。
+    """
+    if openai_compat.active(settings):
+        return None
+    if not settings.anthropic_api_key:
+        raise NoApiKey("Claude の API キーが登録されていません")
     import anthropic
-    return anthropic.Anthropic()
+    return anthropic.Anthropic(api_key=settings.anthropic_api_key)
 
 
 def _create(client, settings: Settings, system: list, user_text: str, schema: dict, effort: str,
             timeout: float | None = None):
     """timeout(秒)を渡すと、この呼び出しだけ応答を待つ時間をそれ以下にする(処理全体に上限がある呼び出し元向け)。"""
     # --- openai_compat ---
-    # NEWS_AI_PROVIDER=openai_compat なら OpenAI 互換 API に送る(client は使わない)。応答は Claude と同じ形で返る
+    # AI のサービスが OpenAI 互換ならそちらに送る(client は使わない)。応答は Claude と同じ形で返る
     if openai_compat.active(settings):
         return openai_compat.create(settings, system, user_text, schema, effort, timeout=timeout)
     # --- /openai_compat ---
@@ -307,12 +333,13 @@ def _create(client, settings: Settings, system: list, user_text: str, schema: di
         messages=[{"role": "user", "content": user_text}],
         output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
     )
-    if settings.anthropic_model in _FALLBACK_MODELS:
-        resp = client.beta.messages.create(
-            betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
-        )
-    else:
-        resp = client.messages.create(**kwargs)
+    with usage.claude_key_errors():
+        if settings.anthropic_model in _FALLBACK_MODELS:
+            resp = client.beta.messages.create(
+                betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs
+            )
+        else:
+            resp = client.messages.create(**kwargs)
     usage.claude(resp, settings.anthropic_model)
     return resp
 
@@ -427,12 +454,14 @@ def _user_context(db: Database, user_id: int, profile: str) -> str:
     liked = db.query(
         """SELECT a.title FROM user_articles ua JOIN articles a ON a.id = ua.article_id
            WHERE ua.user_id = ? AND (ua.feedback > 0 OR ua.starred = 1)
-           ORDER BY COALESCE(ua.read_at, a.published_at) DESC LIMIT 30""",
+           GROUP BY COALESCE(a.url_base, a.id)
+           ORDER BY MAX(COALESCE(ua.read_at, a.published_at)) DESC LIMIT 30""",
         (user_id,),
     )
     disliked = db.query(
         """SELECT a.title FROM user_articles ua JOIN articles a ON a.id = ua.article_id
-           WHERE ua.user_id = ? AND ua.feedback < 0 ORDER BY a.published_at DESC LIMIT 30""",
+           WHERE ua.user_id = ? AND ua.feedback < 0
+           GROUP BY COALESCE(a.url_base, a.id) ORDER BY MAX(a.published_at) DESC LIMIT 30""",
         (user_id,),
     )
     # 見出し(フィードの配信元が書いたもの)と興味プロファイル(フィード名から作ったものや AI が書き直したものを
@@ -461,7 +490,7 @@ def ai_score_articles(db: Database, user_id: int, profile: str, candidates, sett
                   key=lambda c: -c["id"])[:budget]
     if not todo:
         return 0
-    client = client or _client()
+    client = client or _client(settings)
     system = [
         {"type": "text", "text": AI_SYSTEM},
         {"type": "text", "text": _user_context(db, user_id, profile), "cache_control": {"type": "ephemeral"}},
@@ -562,7 +591,7 @@ PROFILE_SYSTEM = """あなたは個人向けニュースリーダーの設定を
 
 @usage.tracked("profile")
 def ai_refine_profile(db: Database, user_id: int, profile: str, settings: Settings, client=None) -> str | None:
-    client = client or _client()
+    client = client or _client(settings)
     resp = _create(
         client, settings, [{"type": "text", "text": PROFILE_SYSTEM}],
         _user_context(db, user_id, profile), PROFILE_SCHEMA, "medium",
@@ -614,10 +643,11 @@ def rescore_user(db: Database, user_id: int, settings: Settings, use_ai: bool | 
 
 
 def rescore_all(db: Database, settings: Settings) -> list[dict]:
+    from . import aikeys
     out = []
-    for u in db.query("SELECT id FROM users WHERE is_active = 1"):
+    for uid, mine in aikeys.each_user(db, settings):  # それぞれ本人の API キーで判定する
         try:
-            out.append({"user_id": u["id"], **rescore_user(db, u["id"], settings)})
+            out.append({"user_id": uid, **rescore_user(db, uid, mine)})
         except Exception:
-            log.exception("rescore failed for user %s", u["id"])
+            log.exception("rescore failed for user %s", uid)
     return out
