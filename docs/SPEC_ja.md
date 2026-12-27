@@ -1336,4 +1336,5 @@ python -m pytest
 - 環境変数を足したら、`config.py`、`deploy/kiji.env.example`、この文書の「設定」の章をそろえます。
 - 列を足したら、`db.py` の `SCHEMA` と `_ADDED_COLUMNS`、この文書の「データモデル」の章をそろえます。表やトリガーを足したときも「データモデル」の章を更新します。
 - ルートを足したら、この文書の「画面と HTTP エンドポイント」の表を更新します。
+- 変更は `develop` ブランチに入れます。`main` ブランチはリリース専用で、`develop` からのプルリクエストだけを入れます。
 - 更新したら `python -m pytest` と `python tools/check_docs.py` を実行します。

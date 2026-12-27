@@ -396,6 +396,8 @@ To replace the icon, export PNGs in each size from the SVG, then rebuild favicon
 
 The development workflow and rules are in [AGENTS.md](AGENTS.md), the architecture and specification are in [docs/SPEC_en.md](docs/SPEC_en.md), and the change history is in [changelog.md](changelog.md). AGENTS.md and changelog.md are written in Japanese.
 
+Development happens on the `develop` branch, and the `main` branch holds released versions only. Use `main` to install and update, and open pull requests against `develop`.
+
 ```bash
 python -m venv venv && . venv/bin/activate
 pip install -r requirements.txt pytest

@@ -396,6 +396,8 @@ OpenAI 互換 API で動かす場合の費用はサービスによります(手�
 
 開発の進め方と決まりは [AGENTS.md](AGENTS.md)、構成と仕様は [docs/SPEC_ja.md](docs/SPEC_ja.md)、変更の記録は [changelog.md](changelog.md) にあります。
 
+開発は `develop` ブランチで行い、`main` ブランチにはリリースした版だけを入れます。設置と更新には `main` を使い、変更の提案(プルリクエスト)は `develop` 宛てに出してください。
+
 ```bash
 python -m venv venv && . venv/bin/activate
 pip install -r requirements.txt pytest

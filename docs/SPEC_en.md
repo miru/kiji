@@ -1336,4 +1336,5 @@ python -m pytest
 - When you add an environment variable, keep `config.py`, `deploy/kiji.env.example`, and the chapter "Configuration" in this document in sync.
 - When you add a column, keep `SCHEMA` and `_ADDED_COLUMNS` in `db.py`, and the chapter "Data model" in this document, in sync. Also update the chapter "Data model" when you add a table or a trigger.
 - When you add a route, update the table in the chapter "Screens and HTTP endpoints" in this document.
+- Changes go into the `develop` branch. The `main` branch is for releases only, and takes only pull requests from `develop`.
 - After updating, run `python -m pytest` and `python tools/check_docs.py`.
