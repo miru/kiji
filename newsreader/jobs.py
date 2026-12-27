@@ -76,6 +76,10 @@ async def run_cycle(db: Database, settings: Settings, force: bool = False, feed_
         from . import pagerule
         await asyncio.to_thread(pagerule.reap_idle)
         expired = await asyncio.to_thread(_purge_records, db)
+        try:  # 問い合わせの計画に使う統計(1 日 1 回)
+            await asyncio.to_thread(db.analyze)
+        except Exception:
+            log.exception("analyze failed")
         detail = {"feeds": len(results), "failed": failed, "new_articles": new_total,
                   "scores": scores, "purged": purged, "titles_translated": titles, "vuln_annotated": vuln_ai,
                   "clustered": clustered, "expired": expired, "notified": notified.get("topics", 0)}

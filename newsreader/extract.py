@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 
 import httpx
 import trafilatura
+from starlette.concurrency import run_in_threadpool
 
 from . import adfilter, netguard
 from .config import Settings
@@ -112,18 +113,18 @@ async def fetch_full_text(db: Database, article_id: int, settings: Settings) -> 
 
 async def _fetch(db: Database, article_id: int, url: str, settings: Settings) -> str | None:
     if not settings.allow_private_fetch and not await asyncio.to_thread(_is_public_host, url):
-        _mark_failed(db, article_id)
+        await run_in_threadpool(_mark_failed, db, article_id)
         return None
     try:
         # 少しずつ送ってくるサーバーで待たされ続けないよう、全体の時間も区切る
         body, final_url = await asyncio.wait_for(_download(url, settings), TOTAL_TIMEOUT)
     except asyncio.TimeoutError:
         log.info("full text fetch timed out %s", url)
-        _mark_failed(db, article_id)
+        await run_in_threadpool(_mark_failed, db, article_id)
         return None
     except httpx.HTTPError as e:
         log.info("full text fetch failed %s: %s", url, e)
-        _mark_failed(db, article_id)
+        await run_in_threadpool(_mark_failed, db, article_id)
         return None
     try:
         cleaned = await asyncio.get_running_loop().run_in_executor(_extract_pool, _extract, body, final_url)
@@ -131,10 +132,11 @@ async def _fetch(db: Database, article_id: int, url: str, settings: Settings) ->
         log.exception("full text extraction failed %s", url)
         cleaned = None
     if not cleaned:
-        _mark_failed(db, article_id)
+        await run_in_threadpool(_mark_failed, db, article_id)
         return None
-    db.execute(
-        "UPDATE articles SET full_html = ?, full_status = 'ok', full_fetched_at = ? WHERE id = ?",
+    # 書き込みの順番待ちで画面全体を止めないよう、スレッドで書く
+    await run_in_threadpool(
+        db.execute, "UPDATE articles SET full_html = ?, full_status = 'ok', full_fetched_at = ? WHERE id = ?",
         (cleaned, now_iso(), article_id),
     )
     return cleaned

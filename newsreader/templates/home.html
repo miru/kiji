@@ -175,7 +175,7 @@
       <div class="pager"{% if more_url and items %} data-more="{{ root }}{{ more_url }}"{% endif %}>
         {% if by_cursor %}<a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}">最初のページへ</a>
         {% elif page > 1 %}<a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}&page={{ page - 1 }}">前へ</a>{% endif %}
-        {% if has_more %}<span class="js-next"><a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}&page={{ page + 1 }}{% if next_after %}&after={{ next_after|urlencode }}{% endif %}">次へ</a></span>{% endif %}
+        {% if has_more %}<span class="js-next"><a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}&page={{ page + 1 }}{% if next_after %}&after={{ next_after|urlencode }}{% if next_picked %}&picked={{ next_picked }}{% endif %}{% endif %}">次へ</a></span>{% endif %}
       </div>
       {% if ad_count and view != 'ads' and not later_view and not history_view and not feed and folder is none %}
       <p class="muted small center">広告と判定して非表示にした記事が {{ ad_count }} 件あります。<a href="{{ root }}/?view=ads">確認する</a></p>
@@ -186,7 +186,7 @@
       {% if user.mark_read_on_scroll and (items or picks) and not later_view and not history_view %}
       {# スクロールで既読: 最後の記事も画面の上まで送れるように、一覧の下に 1 画面分の空白を置く #}
       <div class="scroll-read-spacer">
-        {% if has_more %}<span class="js-next"><a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}&page={{ page + 1 }}{% if next_after %}&after={{ next_after|urlencode }}{% endif %}">次のページへ</a></span>
+        {% if has_more %}<span class="js-next"><a class="btn ghost" href="{{ root }}{{ base }}view={{ view }}&page={{ page + 1 }}{% if next_after %}&after={{ next_after|urlencode }}{% if next_picked %}&picked={{ next_picked }}{% endif %}{% endif %}">次のページへ</a></span>
         {% else %}<span>一覧の終わりです</span>{% endif %}
       </div>
       {% endif %}
