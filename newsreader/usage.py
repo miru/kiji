@@ -20,6 +20,7 @@ import functools
 import inspect
 import logging
 import re
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
@@ -42,6 +43,7 @@ FEATURES = {
     "web_search": "Web 検索",
     "summary": "要点",
     "digest": "未読ダイジェスト",
+    "page_rule": "ページ監視の読み取り方",
 }
 SERVICES = {"claude": "Claude", "openai": "OpenAI", "gemini": "Gemini", "deepl": "DeepL", "google": "Google 翻訳",
             "openai_compat": "OpenAI 互換"}
@@ -158,8 +160,48 @@ def record(service: str, model: str | None = None, *, input_tokens=None, output_
             (now_iso(), feature, service, (model or "")[:100], user_id, _int(input_tokens), _int(output_tokens),
              _int(cache_read), _int(cache_write), _int(cache_write_1h), _int(web_searches), _int(chars)),
         )
+        # 使えたので、設定画面に出しているキーのエラーを消す
+        db.execute("UPDATE user_ai_keys SET last_error = NULL, last_error_at = NULL "
+                   "WHERE user_id = ? AND service = ? AND last_error IS NOT NULL", (user_id, service))
     except Exception as e:
         log.warning("AI usage record failed: %s", e)
+
+
+# キーが受け付けられなかった・残高や契約の上限に達したことを表す HTTP の状態コード(456 は DeepL の上限)
+KEY_ERRORS = {
+    401: "API キーが受け付けられませんでした", 403: "API キーに必要な権限がないか、受け付けられませんでした",
+    402: "残高が足りないか、支払いの設定が必要です", 456: "契約の利用上限に達しました",
+}
+_BAD_KEY_RE = re.compile(r"API_KEY_INVALID|API key not valid", re.I)      # Google 翻訳・Gemini は 400 で返す
+_NO_CREDIT_RE = re.compile(r"credit balance is too low", re.I)            # Claude は 400 で返す
+
+
+def key_error(service: str, status: int | None, text: str = "") -> bool:
+    """API キーが原因の失敗なら、そのキーの持ち主の設定画面に出すために記録して True を返す(応答の本文は残さない)。"""
+    if status == 400 and _BAD_KEY_RE.search(text):
+        status = 401
+    elif status == 400 and _NO_CREDIT_RE.search(text):
+        status = 402
+    if status not in KEY_ERRORS:
+        return False
+    ctx = _current.get()
+    if ctx is not None:
+        try:
+            ctx[0].execute("UPDATE user_ai_keys SET last_error = ?, last_error_at = ? WHERE user_id = ? AND service = ?",
+                           (f"{KEY_ERRORS[status]}(HTTP {status})", now_iso(), ctx[2], service))
+        except Exception as e:
+            log.warning("API key error record failed: %s", e)
+    return True
+
+
+@contextmanager
+def claude_key_errors():
+    """Claude の SDK の呼び出しを囲む。キーが原因の失敗を key_error で記録して、例外はそのまま出す。"""
+    try:
+        yield
+    except Exception as e:
+        key_error("claude", getattr(e, "status_code", None), str(e))
+        raise
 
 
 def _int(v) -> int | None:
@@ -287,8 +329,10 @@ def compat_prices(settings) -> tuple | None:
 # --- /openai_compat ---
 
 
-def summary(db: Database, now: datetime | None = None, settings=None) -> list[dict]:
-    """期間ごとに、機能別・利用者別の呼び出し回数・トークン数・Web 検索回数・文字数・概算費用をまとめる。"""
+def summary(db: Database, now: datetime | None = None, settings=None, user_id: int | None = None) -> list[dict]:
+    """期間ごとに、機能別・利用者別の呼び出し回数・トークン数・Web 検索回数・文字数・概算費用をまとめる。
+
+    user_id を渡すと、その利用者の分だけ(設定画面の「AI の API キー」)。"""
     prices = compat_prices(settings)  # --- openai_compat ---
     users = {r["id"]: r["username"] for r in db.query("SELECT id, username FROM users")}
     out = []
@@ -304,9 +348,9 @@ def summary(db: Database, now: datetime | None = None, settings=None) -> list[di
                       SUM(chars) AS chars,
                       SUM(CASE WHEN input_tokens IS NULL AND output_tokens IS NULL AND chars IS NULL THEN 1 ELSE 0 END)
                         AS no_usage
-               FROM ai_usage WHERE at >= ?
+               FROM ai_usage WHERE at >= ? AND (? IS NULL OR user_id = ?)
                GROUP BY feature, service, model, user_id, long_prompt""",
-            (LONG_PROMPT_TOKENS, since),
+            (LONG_PROMPT_TOKENS, since, user_id, user_id),
         )
         by_feature: dict[tuple, dict] = {}
         by_user: dict = {}

@@ -12,6 +12,7 @@
   python -m newsreader unlock-login <username>         # ログイン失敗によるロックを解除する
   python -m newsreader reset-passkeys <username> [--yes]  # パスキーをすべて削除する(端末をなくしたとき)
   python -m newsreader passkey-check                   # パスキーの設定(NEWS_PASSKEY_ORIGIN)を表示する
+  python -m newsreader import-ai-keys <username>       # 設定ファイルに残る全体の API キーを、その利用者のアカウントに移す
   python -m newsreader backup [--scheduled]            # 今すぐバックアップ(--scheduled はタイマー用。NEWS_BACKUP_KEEP=0 なら何もしない)
   python -m newsreader backups                         # バックアップの一覧
   python -m newsreader restore <ファイル> [--yes]       # バックアップから戻す(戻す前に今の DB を退避。全員ログアウト)
@@ -115,6 +116,9 @@ def main(argv: list[str] | None = None) -> None:
     rp.add_argument("--yes", action="store_true", help="確認せずに実行する")
     sub.add_parser("passkey-check", help="パスキーの設定(NEWS_PASSKEY_ORIGIN)を表示する")
     # --- /passkey ---
+    ik = sub.add_parser("import-ai-keys",
+                        help="設定ファイル(環境変数)に残る全体の API キーを、利用者のアカウントに移す")
+    ik.add_argument("username")
     bk = sub.add_parser("backup", help="今すぐデータベースをバックアップする")
     bk.add_argument("--scheduled", action="store_true", help="タイマーからの実行(NEWS_BACKUP_KEEP=0 なら何もしない)")
     sub.add_parser("backups", help="バックアップの一覧")
@@ -265,6 +269,17 @@ def main(argv: list[str] | None = None) -> None:
         print("  ブラウザで開くアドレス: " + ", ".join(settings.passkey_origins))
         print("  RP ID: " + settings.passkey_rp_id)
     # --- /passkey ---
+    elif args.cmd == "import-ai-keys":  # --- aikeys ---
+        from . import aikeys
+        user = _user(db, args.username)
+        if not aikeys.legacy_keys():
+            sys.exit("設定ファイルに API キーがありません。キーは設定画面の「AI の API キー」で登録できます。")
+        done, skipped = aikeys.import_legacy(db, settings, user["id"])
+        for s in done:
+            print(f"{aikeys.LABELS[s]}: {args.username} のアカウントに移しました。")
+        for s in skipped:
+            print(f"{aikeys.LABELS[s]}: 移しませんでした(登録済みか、キーの形式が正しくありません)。")
+        print("設定ファイルの API キーの行(" + "・".join(aikeys.legacy_state(db)["names"]) + ")は、もう使わないので消してください。")
     elif args.cmd == "feed-report":
         rows = db.query("SELECT status, title, url, last_error, error_count FROM feeds ORDER BY status, title")
         for r in rows:

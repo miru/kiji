@@ -27,6 +27,7 @@ from . import display, history  # --- read-history / display-prefs ---
 from . import related, watch  # --- watch / related ---
 from . import share  # --- share ---
 from . import digest, digest_web  # --- digest ---
+from . import aikeys, aikeys_web  # --- aikeys ---
 from . import mcp_server, mcp_web, mcptoken, oauth, oauth_web  # --- mcp ---
 from . import thumbs  # --- thumbs ---
 from .config import Settings, settings as default_settings
@@ -289,6 +290,10 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     async def lifespan(app: FastAPI):
         started["at"] = now_iso()
         buildinfo.write_running(settings.data_dir, build, started["at"])
+        try:  # --- aikeys --- 以前の版の全体の API キー(環境変数)を、管理者のアカウントへ移す
+            aikeys.startup(db, settings)
+        except Exception:
+            log.exception("API key import failed")
         task = None
         if settings.background_jobs:
             task = asyncio.create_task(jobs.scheduler(db, settings))
@@ -549,6 +554,13 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     # ログイン画面に「パスキーでログイン」を出すか(NEWS_PASSKEY_ORIGIN が設定されているとき)
     templates.env.globals["passkey_login"] = passkey.available(settings)
     # --- /passkey ---
+    # --- aikeys --- 利用者ごとの API キー
+    aikeys_web.register(app, db=db, settings=settings, current_user=current_user, check_csrf=check_csrf, render=render)
+
+    def own(user) -> Settings:
+        """この利用者の API キー・サービスの選択を入れた設定。AI・翻訳を呼ぶ処理には、settings ではなくこれを渡す。"""
+        return aikeys.for_user(db, settings, user["id"])
+    # --- /aikeys ---
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request, next: str = "/"):
@@ -911,9 +923,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         picks = pick_rows if show_picks else []
         # Web で見つけたおすすめ: トップページを開いたときに、条件を満たしていれば裏で検索を始める
         web = None
-        if show_picks and folder is None and user["web_search"] and websearch.available(settings):
-            websearch.maybe_start(db, settings, user)
-            web = web_context(user)
+        if show_picks and folder is None and user["web_search"] and websearch.available(mine := own(user)):
+            websearch.maybe_start(db, mine, user)
+            web = web_context(user, mine)
         feed_row = db.one("SELECT f.id, COALESCE(NULLIF(s.title,''), f.title) AS title, f.site_url FROM feeds f "
                           "JOIN subscriptions s ON s.feed_id = f.id AND s.user_id = ? WHERE f.id = ?",
                           (uid, feed)) if feed is not None else None
@@ -980,20 +992,20 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
 
     # --- Web で見つけたおすすめ -------------------------------------------------
 
-    def web_context(user) -> dict:
+    def web_context(user, mine: Settings) -> dict:
         picks = websearch.recent_picks(db, user["id"])
         words = mute.user_words(db, user["id"])
         if words:  # ミュート語を見出し・訳・説明に含むものは出さない
             picks = [p for p in picks if not mute.matched(words, p["title"], p["title_ja"], p["summary"])]
-        return {**websearch.status(db, settings, user), "picks": picks}
+        return {**websearch.status(db, mine, user), "picks": picks}
 
     @app.get("/web-picks/section", response_class=HTMLResponse)
     def web_picks_section(request: Request):
         """トップページの「Web で見つけたおすすめ」欄だけを返す(検索が終わったら JS が差し替える)。"""
         user = current_user(request)
-        if not user["web_search"] or not websearch.available(settings):
+        if not user["web_search"] or not websearch.available(mine := own(user)):
             return HTMLResponse("")
-        return render(request, "_webpicks.html", user, web=web_context(user))
+        return render(request, "_webpicks.html", user, web=web_context(user, mine))
 
     @app.get("/api/web-picks/status")
     def web_picks_status(request: Request):
@@ -1005,10 +1017,10 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         """「今すぐ探す」: 再検索の間隔を待たずに検索する(24 時間の上限は守る)。"""
         user = current_user(request)
         check_csrf(request, user, csrf)
-        result = websearch.maybe_start(db, settings, user, force=True)
+        result = websearch.maybe_start(db, own(user), user, force=True)
         msg = {"limit": "24 時間あたりの Web 検索の上限に達しています。しばらくしてからお試しください。",
                "disabled": "Web 検索は設定でオフになっています。",
-               "unavailable": "Web 検索は使えません(Claude API キーが設定されていません)。"}.get(result)
+               "unavailable": "Web 検索は使えません(設定の「AI の API キー」に Claude のキーが登録されていないか、AI が無効です)。"}.get(result)
         return flash_redirect(user, "/#web-picks", msg=msg)
 
     @app.post("/api/web-picks/{pick_id}/{action}")
@@ -1044,7 +1056,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         unread_total = len(unread_ids(uid, "vuln", folder, None, upto))
         return render(request, "vuln.html", user, days=vdays, stats=vuln.stats(vdays), view=view, period=days,
                       folder=folder, feed=None, folders=folders_for(uid), upto=upto,
-                      unread_total=unread_total, ai_enabled=settings.ai_enabled and settings.vuln_ai_daily_limit > 0,
+                      unread_total=unread_total, ai_enabled=own(user).ai_enabled and settings.vuln_ai_daily_limit > 0,
                       default_days=settings.vuln_digest_days)
 
     # --- digest --- 未読ダイジェスト(digest_web.py)
@@ -1106,10 +1118,13 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             except Exception:
                 log.exception("related articles failed")
         # --- /related ---
+        mine = own(user)
         return render(request, "reader.html", user, a=a, body=art, folders=folders_for(user["id"]), later=later,
                       later_nav=len(queue), related=rel,
                       watched=watch.marked_ids(db, user["id"], [a]),  # --- watch ---
-                      foreign=foreign, translate_available=translate.current_provider(db, settings) is not None,
+                      foreign=foreign, translate_available=translate.current_provider(mine) is not None,
+                      # 保存済みの要点は、自分の API キーが無くても表示できる
+                      summary_on=summarize.available(mine) or summarize.cached_summary(db, article_id) is not None,
                       trans_cached=foreign and translate.cached_translation(db, article_id) is not None)
 
     # --- thumbs --- 記事一覧のサムネイル。この利用者に見える記事だけ、縮小して保存した画像を返す
@@ -1160,7 +1175,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         check_csrf(request, user, None)
         if own_article(user["id"], article_id) is None:
             raise HTTPException(404)
-        result = await asyncio.to_thread(translate.translate_article, db, article_id, user["id"], settings)
+        result = await asyncio.to_thread(translate.translate_article, db, article_id, user["id"], own(user))
         return JSONResponse(result)
 
     @app.post("/api/articles/{article_id}/summary")
@@ -1170,7 +1185,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         check_csrf(request, user, None)
         if own_article(user["id"], article_id) is None:
             raise HTTPException(404)
-        result = await asyncio.to_thread(summarize.summarize_article, db, article_id, user["id"], settings)
+        result = await asyncio.to_thread(summarize.summarize_article, db, article_id, user["id"], own(user))
         return JSONResponse(result)
 
     @app.post("/api/articles/{article_id}/state")
@@ -1431,7 +1446,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     async def rescore(request: Request):
         user = current_user(request)
         check_csrf(request, user, None)
-        result = await asyncio.to_thread(recommend.rescore_user, db, user["id"], settings)
+        result = await asyncio.to_thread(recommend.rescore_user, db, user["id"], own(user))
         return result
 
     # --- 設定 -----------------------------------------------------------------
@@ -1459,17 +1474,18 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         grouped: dict[str, list] = {}
         for s in subs:
             grouped.setdefault(s["folder"], []).append(s)
+        mine = own(user)
         return render(request, "settings.html", user, grouped=grouped, sub_count=len(subs),
                       folder_names=sorted(grouped.keys()),
                       passkey_count=passkey.count_for_user(db, user["id"]),  # --- passkey ---
                       mcp_count=mcptoken.count_for_user(db, user["id"]) + oauth.grant_count(db, user["id"]),  # --- mcp ---
                       default_profile=recommend.profile_from_subscriptions(db, user["id"]),
-                      ai_enabled=settings.ai_enabled,
-                      providers=[(name, label, translators.configured(settings, name))
+                      ai=aikeys.overview(db, settings, user["id"]), ai_enabled=mine.ai_enabled,  # --- aikeys ---
+                      summary_available=summarize.available(mine),
+                      providers=[(name, label, translators.configured(mine, name))
                                  for name, label in translators.PROVIDERS],
-                      translate_provider=translate.current_provider(db, settings),
-                      provider_label=translate.provider_label,
-                      web=websearch.status(db, settings, user),
+                      translate_provider=translate.current_provider(mine),
+                      web=websearch.status(db, mine, user),
                       mute_max_words=mute.MAX_WORDS, mute_max_len=mute.MAX_LEN,
                       cleanup=feedcleanup.candidates(db, user["id"], settings.retention_days),
                       cleanup_ready=cleanup_ready_label(),
@@ -1502,9 +1518,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                      list_order: str = Form(""), csrf: str = Form(None)):
         user = current_user(request)
         check_csrf(request, user, csrf)
-        # 翻訳エンジンは全員共通なので管理者だけが変えられる(API キーがあるものだけ)
-        if translate_provider and user["is_admin"] and translate_provider in translators.available(settings):
-            translate.set_provider(db, translate_provider)
+        mine = own(user)
+        if translate_provider and translate_provider in translators.available(mine):  # 自分の API キーで使えるものだけ
+            translate.set_provider(db, user["id"], translate_provider)
         new_vuln = 1 if vuln_digest == "1" else 0
         db.execute(
             "UPDATE users SET mark_read_on_scroll = ?, translate_titles = ?, translate_body_auto = ?, vuln_digest = ? "
@@ -1512,7 +1528,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             (1 if scroll_read == "1" else 0, 1 if translate_titles == "1" else 0,
              1 if translate_body_auto == "1" else 0, new_vuln, user["id"]),
         )
-        if summarize.available(settings):  # 機能が使えないときは欄を出さないので、値を変えない
+        if summarize.available(mine):  # 機能が使えないときは欄を出さないので、値を変えない
             db.execute("UPDATE users SET summary_auto = ? WHERE id = ?", (1 if summary_auto == "1" else 0, user["id"]))
         db.execute("UPDATE users SET cluster_news = ? WHERE id = ?", (1 if cluster_news == "1" else 0, user["id"]))
         db.execute("UPDATE users SET show_thumbs = ? WHERE id = ?", (1 if show_thumbs == "1" else 0, user["id"]))  # --- thumbs ---
@@ -1556,11 +1572,12 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     async def refine_profile(request: Request, csrf: str = Form(None)):
         user = current_user(request)
         check_csrf(request, user, csrf)
-        if not settings.ai_enabled:
-            return flash_redirect(user, "/settings#profile", error="AI が無効です(API キー未設定)。")
+        mine = own(user)
+        if not mine.ai_enabled:
+            return flash_redirect(user, "/settings#profile", error="AI を使えません(設定の「AI の API キー」を確かめてください)。")
         profile = user["interest_profile"] or recommend.profile_from_subscriptions(db, user["id"])
         try:
-            new = await asyncio.to_thread(recommend.ai_refine_profile, db, user["id"], profile, settings)
+            new = await asyncio.to_thread(recommend.ai_refine_profile, db, user["id"], profile, mine)
         except Exception as e:
             log.warning("profile refine failed: %s", e)
             new = None
@@ -1600,7 +1617,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             # --- pagefeed ---
             # フィードが無いサイトは、ページを監視して購読するかを尋ねる
             return render(request, "page_offer.html", user, page_url=found.url, folder=folder.strip(),
-                          title=title.strip(), ai_enabled=settings.ai_enabled and settings.page_ai_daily_limit > 0)
+                          title=title.strip(), ai_enabled=own(user).ai_enabled and settings.page_ai_daily_limit > 0)
             # --- /pagefeed ---
         elif found.kind == "found" and len(found.candidates) > 1:
             # 候補が複数あるときは利用者に選んでもらう(選んだ URL でこの処理をもう一度通る)
@@ -1638,7 +1655,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         user = current_user(request)
         check_csrf(request, user, csrf)
         from . import pagefeed
-        res = await pagefeed.subscribe(db, settings, user["id"], url, folder, title)
+        res = await pagefeed.subscribe(db, own(user), user["id"], url, folder, title)
         if not res.ok:
             return flash_redirect(user, "/settings#subs", error=res.message)
         if not jobs.is_running():
@@ -1785,9 +1802,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                       running=jobs.is_running(), msg=msg, temp=temp, ai_usage=usage.summary(db, settings=settings),
                       usage_retention=usage.RETENTION_DAYS,
                       # --- openai_compat ---
-                      ai_host=openai_compat.base_host(settings) if openai_compat.active(settings) else "",
-                      web_search_ok=websearch.available(settings),
+                      ai_host=openai_compat.base_host(settings) if openai_compat.configured(settings) else "",
                       # --- /openai_compat ---
+                      legacy_keys=aikeys.legacy_state(db),  # --- aikeys ---
                       backup=backup.status(db, settings), human_size=backup.human_size,
                       server=server_status())
 

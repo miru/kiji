@@ -18,7 +18,7 @@ import pytest
 from newsreader import jobs, openai_compat, pagefeed, pagerule, recommend
 from newsreader.db import now_iso
 
-from .conftest import make_user
+from .conftest import give_key, make_user
 from .test_openai_compat import _compat, _fresh_modes, _reply, _serve, _SlowHandler, _use  # noqa: F401
 from .test_pagefeed import (SITE, FakeAI, _ai_on, _feed, _rule, _setup, changed_page, list_page,  # noqa: F401
                             site)
@@ -183,7 +183,8 @@ def test_run_cycle_timeout_then_late_ai_answer_is_ignored(db, settings, site, mo
     monkeypatch.setattr(pagefeed, "FEED_TIMEOUT", 0.6)
     monkeypatch.setattr(pagefeed, "AI_RESERVE_SECONDS", 0.0)
     monkeypatch.setattr(pagefeed, "AI_MIN_SECONDS", 0.0)
-    monkeypatch.setattr(recommend, "_client", lambda: SlowAI())
+    monkeypatch.setattr(recommend, "_client", lambda settings: SlowAI())
+    give_key(db, s, uid)
     detail = asyncio.run(jobs.run_cycle(db, s, feed_ids=[fid]))
     assert detail["failed"] == 1 and _feed(db, fid)["last_error"] == pagefeed.MSG_TIMEOUT
     assert answered.wait(5)

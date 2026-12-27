@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from newsreader import adfilter, jobs, opml, recommend
 from newsreader.app import create_app
 
-from .conftest import make_user, opml_for
+from .conftest import give_key, make_user, opml_for
 
 
 # --- 単体 ---------------------------------------------------------------------
@@ -402,7 +402,8 @@ def test_translate_titles_and_body(db, settings, monkeypatch):
     assert "24 時間" in translate.translate_article(db, ids["en"], uid, s1, client=fake)["message"]
 
     # 画面: 一覧は訳した見出しと原題、記事画面は翻訳ボタン(日本語の記事には出さない)
-    monkeypatch.setattr(translate.recommend, "_client", lambda: fake)
+    monkeypatch.setattr(translate.recommend, "_client", lambda settings: fake)
+    give_key(db, s, uid)
     app = create_app(s, db)
     with TestClient(app) as c:
         _login(c)

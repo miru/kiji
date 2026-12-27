@@ -13,7 +13,7 @@ from newsreader import digest
 from newsreader.app import create_app
 from newsreader.db import now_iso
 
-from .conftest import make_user
+from .conftest import give_key, make_user
 from .test_flow import _csrf, _login
 
 
@@ -359,6 +359,7 @@ def test_pages_create_view_mark_read_and_isolation(db, settings, sync_threads):
 def test_page_shows_ai_option_and_limit(db, settings, sync_threads):
     uid, other, ids = _setup(db)
     s = _on(settings, digest_daily_limit=1)
+    give_key(db, s, uid)
     app = create_app(s, db)
     with TestClient(app) as c:
         _login(c)

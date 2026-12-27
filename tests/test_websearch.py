@@ -11,7 +11,7 @@ from newsreader import jobs, opml, websearch
 from newsreader.app import create_app
 from newsreader.db import Database, now_iso
 
-from .conftest import make_user, opml_for
+from .conftest import give_key, make_user, opml_for
 from .test_flow import _csrf, _login
 
 A = "https://news.example.org/2026/12/gpu-launch"
@@ -194,6 +194,7 @@ def test_home_indicator_section_and_actions(db, settings, feed_server, monkeypat
     feed_url = db.one("SELECT url FROM articles LIMIT 1")["url"]
     started = []
     monkeypatch.setattr(websearch, "_spawn", lambda target, *args: started.append(args))
+    give_key(db, s, uid)
     app = create_app(s, db)
     with TestClient(app) as c:
         _login(c)

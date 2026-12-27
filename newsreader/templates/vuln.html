@@ -46,7 +46,7 @@
     </div>
     <p class="muted small vuln-note">
       見出しに「脆弱性」「CVE 番号」「zero-day」などを含む記事を、通常の一覧から外してここにまとめています。同じ日の同じ CVE 番号{% if ai_enabled %}・同じ製品{% endif %}の記事は 1 件のトピックになります。
-      {% if not ai_enabled %}AI 機能(Claude API または OpenAI 互換 API)を有効にすると、記事ごとの日本語の一行要約と深刻度・悪用状況の判定が付きます。{% endif %}
+      {% if not ai_enabled %}設定の「AI の API キー」で AI 機能(Claude API または OpenAI 互換 API)を有効にすると、記事ごとの日本語の一行要約と深刻度・悪用状況の判定が付きます。{% endif %}
       <a href="{{ root }}/settings#reading">設定</a>でまとめをやめて通常の一覧に戻せます。
     </p>
 

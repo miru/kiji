@@ -9,10 +9,10 @@ import re
 import httpx
 from fastapi.testclient import TestClient
 
-from newsreader import translate, translators
+from newsreader import aikeys, translate, translators
 from newsreader.app import create_app
 
-from .conftest import make_user
+from .conftest import give_key, make_user
 from .test_flow import _csrf, _foreign_setup, _login
 
 LONG_BODY = "".join(f"<p>Paragraph {i} with <a href=\"https://example.com/{i}\">a link</a>.</p>" for i in range(400))
@@ -80,14 +80,17 @@ def _keys(settings, **kw):
 
 def test_provider_selection(db, settings):
     s = _keys(settings)
-    assert translate.current_provider(db, s) is None
+    assert translate.current_provider(s) is None
     s = _keys(settings, deepl_api_key="k:fx", gemini_api_key="g")
-    assert translate.current_provider(db, s) == "deepl"  # キーのある最初のもの
-    assert translate.current_provider(db, dataclasses.replace(s, translate_provider="gemini")) == "gemini"
-    translate.set_provider(db, "gemini")
-    assert translate.current_provider(db, s) == "gemini"
-    translate.set_provider(db, "openai")  # キーがないものは選ばれない
-    assert translate.current_provider(db, s) == "deepl"
+    assert translate.current_provider(s) == "deepl"  # キーのある最初のもの
+    assert translate.current_provider(dataclasses.replace(s, translate_provider="gemini")) == "gemini"
+    uid = make_user(db)
+    give_key(db, settings, uid, "deepl", "deepl-key:fx")
+    give_key(db, settings, uid, "gemini", "gemini-key")
+    translate.set_provider(db, uid, "gemini")
+    assert translate.current_provider(aikeys.for_user(db, settings, uid)) == "gemini"
+    translate.set_provider(db, uid, "openai")  # キーがないものは選ばれない
+    assert translate.current_provider(aikeys.for_user(db, settings, uid)) == "deepl"
 
 
 def test_deepl_titles_and_body(db, settings, monkeypatch):
@@ -173,23 +176,29 @@ def test_errors_are_reported(db, settings, monkeypatch):
 
 def test_settings_screen(db, settings, monkeypatch):
     uid, ids = _foreign_setup(db)
-    make_user(db, "taro", admin=False)
+    taro = make_user(db, "taro", admin=False)
     _use(monkeypatch, _Recorder())
-    s = _keys(settings, deepl_api_key="k:fx", google_translate_api_key="g")
+    s = settings
+    for user_id in (uid, taro):
+        give_key(db, s, user_id, "deepl", "deepl-key:fx")
+        give_key(db, s, user_id, "google", "google-key")
+
+    def engine(user_id):
+        return translate.current_provider(aikeys.for_user(db, s, user_id))
     app = create_app(s, db)
     with TestClient(app) as c:
         _login(c)
         page = c.get("/settings").text
-        assert 'name="translate_provider"' in page and "(キー未設定)" in page
+        assert 'name="translate_provider"' in page and "(使えません)" in page
         assert '<option value="deepl" selected' in page
         st = _csrf(c, "/settings")
         # 読み方のほかの設定(脆弱性まとめを含む)はそのまま保存される
         c.post("/settings/reading", data={"csrf": st, "scroll_read": "1", "translate_titles": "1",
                                           "vuln_digest": "1", "translate_provider": "google"})
-        assert translate.current_provider(db, s) == "google"
+        assert engine(uid) == "google"
         assert db.one("SELECT vuln_digest FROM users WHERE id = ?", (uid,))["vuln_digest"] == 1
         c.post("/settings/reading", data={"csrf": st, "translate_provider": "openai"})  # キーなしは無視
-        assert translate.current_provider(db, s) == "google"
+        assert engine(uid) == "google"
         page = c.get(f"/a/{ids['en']}").text
         assert "disabled" not in page.split("js-translate", 1)[1].split(">", 1)[0]
         token = _csrf(c)
@@ -198,10 +207,11 @@ def test_settings_screen(db, settings, monkeypatch):
     with TestClient(app) as c:
         _login(c, "taro")
         page = c.get("/settings").text
-        assert 'name="translate_provider"' not in page and "翻訳エンジン: Google 翻訳" in page
+        assert '<option value="deepl" selected' in page  # ほかの利用者が選んだエンジンの影響を受けない
         st = _csrf(c, "/settings")
-        c.post("/settings/reading", data={"csrf": st, "translate_provider": "deepl"})  # 管理者以外は変えられない
-        assert translate.current_provider(db, s) == "google"
+        c.post("/settings/reading", data={"csrf": st, "translate_provider": "google"})  # 管理者でなくても自分の分を変えられる
+        c.post("/settings/reading", data={"csrf": st, "translate_provider": "deepl"})
+        assert engine(taro) == "deepl" and engine(uid) == "google"
 
 
 def test_split_html_keeps_order():

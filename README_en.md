@@ -7,7 +7,7 @@ and puts the articles each user is likely to be interested in at the top.
 
 ## Features
 
-- **Account management**: An administrator issues accounts (with a temporary password; the user must change it at first login). Issuing an account, enabling or disabling one, and reissuing a password require the administrator's own password (and a code if they use two-factor authentication). Subscribed feeds, read status, reactions, and interest profiles are kept separate for each user.
+- **Account management**: An administrator issues accounts (with a temporary password; the user must change it at first login). Issuing an account, enabling or disabling one, and reissuing a password require the administrator's own password (and a code if they use two-factor authentication). Subscribed feeds, read status, reactions, interest profiles, and AI API keys are kept separate for each user.
 - **Feed subscriptions**: Import and export OPML (including OPML exported from Feedly), add a feed by URL, and organize feeds into folders. If the same feed appears in several folders in an OPML file, it is merged into one. If you enter the URL of a site page instead of a feed, kiji looks for the feed in the page and in common locations (such as `/feed`) and registers it (if there are several candidates, you can choose one). Sites where no feed is found can be subscribed to with "page monitoring" (see "Subscribing to sites without a feed" below).
 - **Ad removal**
   - Advertorial articles are detected by labels in the title such as "PR", "広告" (ad), or "Sponsored", by ad categories, and by links to ad networks, and are excluded from the list (you can review them under "Articles excluded as ads (広告として除外した記事)").
@@ -15,7 +15,7 @@ and puts the articles each user is likely to be interested in at the top.
   - "Fetch full text (本文を取得)" extracts only the body text from the original article page (leaving out navigation, ads, and related articles). This happens automatically when the feed's summary is short.
 - **Recommendations**
   - Local scoring (always on): Learns from the text of your interest profile and from your reactions (Interested (興味あり) / Not interested (興味なし) / Read later (あとで読む) / Read (既読)).
-  - AI scoring (when a Claude API key or an OpenAI-compatible API is set): Based on your interest profile and recent reactions, each article gets a score from 0 to 100 and a reason, which are combined with the local score.
+  - AI scoring (when you have registered a Claude API key or can use an OpenAI-compatible API): Based on your interest profile and recent reactions, each article gets a score from 0 to 100 and a reason, which are combined with the local score.
   - Articles without an AI reason still show a reason from local scoring ("一致: 語A・語B" (matched: term A, term B) or "よく読むフィード" (a feed you often read)).
   - **Watch words**: If you register words, one per line, under Settings → Watch words (設定 → 注目語), articles containing them get a "注目" (watch) badge and up to 6 of them are placed at the top of the recommendations (words to hide take precedence).
   - "Rewrite with AI from recent reactions (最近の反応から AI で書き直す)" updates your interest profile.
@@ -41,7 +41,8 @@ and puts the articles each user is likely to be interested in at the top.
 - **Two-factor authentication**: A 6-digit code from an authenticator app (TOTP) is required in addition to the password. Recovery codes and a reset by the administrator are available.
 - **Passkeys**: Log in with a fingerprint, face recognition, or a PIN, without entering a user name or password (requires the server to be opened over HTTPS and `NEWS_PASSKEY_ORIGIN` to be set).
 - **Use from AI apps (MCP)**: Connect AI apps such as Claude Code and Claude Desktop over MCP (Model Context Protocol), and the AI searches and reads kiji's articles to answer requests like "summarize today's important news". Each user connects with their own access token (issued and revoked on the settings screen), and the AI sees only that user's articles. claude.ai (browser) and the mobile apps can connect with OAuth when only the MCP and OAuth paths are published on the internet with nginx or similar (the screens and login stay inside Tailscale; see "Using kiji from AI apps (MCP)" and "Using kiji from claude.ai and the mobile apps" below).
-- **AI usage** (administrators): Under "AI usage (AI の利用量)" in the admin screen, you can check the number of calls, tokens, web searches, and characters for Claude, the OpenAI-compatible API, and the translation services, for today, the past 7 days, and the past 30 days, by feature and by user. For Claude, an estimated cost is also shown (for the OpenAI-compatible API, when prices are set).
+- **Per-user API keys**: Each user registers their own API keys for AI and translation services on the settings screen, and the costs go to their own contracts. Keys are stored encrypted and used only for that user's actions and for processing the feeds that user subscribes to (see "AI settings" below).
+- **AI usage** (administrators): Under "AI usage (AI の利用量)" in the admin screen, you can check the number of calls, tokens, web searches, and characters for Claude, the OpenAI-compatible API, and the translation services, for today, the past 7 days, and the past 30 days, by feature and by user (users can check their own part on the "AI API keys" screen). For Claude, an estimated cost is also shown (for the OpenAI-compatible API, when prices are set).
 - **Automatic backups**: The database is backed up once a day, and the 7 newest backups are kept. The admin screen shows the last backup and warns you if backups seem to have stopped (see "Operations").
 - **Notifications for noteworthy vulnerabilities**: If you pick one of ntfy, Discord, or Slack under Settings → Vulnerability notifications (設定 → 脆弱性の通知) and save its URL, kiji notifies you when news arrives in your subscribed feeds about a vulnerability that is actually being exploited (as stated in the article, judged by AI, or listed in CISA's Known Exploited Vulnerabilities (KEV) catalog) or whose severity is critical (you can also choose "exploited only"). News with the same CVE number is notified only once; each time articles are fetched, everything new is sent together in one message, and at most `NEWS_VULN_NOTIFY_DAILY_LIMIT` (default 20) items are notified per 24 hours. Articles you have already read in the app and articles containing words to hide are not notified. "Send a test (テスト送信)" checks that notifications arrive. To add a link to the app in notifications, write `NEWS_BASE_URL=https://<machine name>.<tailnet name>.ts.net` in `/etc/kiji/kiji.env`. On the public ntfy.sh server, anyone who knows the topic name can read the notifications, so use a long name that is hard to guess.
 - **Suggesting cleanup of unread feeds**: Under "Cleanup suggestions (整理の候補)" in settings, kiji lists, with the reason, feeds that have not been fetchable for a while, feeds that have not been updated for a long time (90 days or more), and feeds from which 10 or more articles arrived in the past 30 days without you opening any of them (and without putting any in "Read later" or marking any as "Interested"). You can choose "Unsubscribe (購読を解除)" or "Keep (残す)" (not suggested again for 90 days). Nothing is unsubscribed automatically. Articles opened on the article screen or with "Open the original article (元記事を開く)" in a list count as "read"; articles only marked as read by scrolling or by "Mark all as read" do not count. The record of original articles opened from lists starts in 0.1.23, so the "not read" check starts 30 days after you update.
@@ -56,9 +57,10 @@ By default the app listens only on the server itself (127.0.0.1:8000), and it ca
 |---|---|
 | `/opt/kiji/app` | The program (replaced on update; the previous version is kept in `app.old`) |
 | `/opt/kiji/venv` | Python virtual environment (recreated when the Python version changes; the previous one is kept in `venv.old`) |
-| `/etc/kiji/kiji.env` | Settings (API keys and so on) |
+| `/etc/kiji/kiji.env` | Settings (AI and translation API keys do not go here; each user registers them on screen) |
 | `/var/lib/kiji/news.db` | Data (SQLite) |
 | `/var/lib/kiji/backups` | Daily backups |
+| `/var/lib/kiji/ai-keys.secret` | The key that encrypts the registered API keys (created automatically; if deleted, everyone has to register their keys again) |
 | `/var/lib/kiji/thumbs` | Thumbnails for article lists (shrunk images; if deleted, they are fetched again the next time they are shown) |
 | `/etc/systemd/system/kiji.service` | Service definition (runs as the user `kiji`) |
 | `/etc/systemd/system/kiji-backup.service` / `kiji-backup.timer` | Definition and timer for the daily backup |
@@ -99,31 +101,40 @@ Settings → Interest profile (設定 → 興味プロファイル) contains a s
 
 ### 4. AI settings (optional)
 
-Set your Claude API key in `ANTHROPIC_API_KEY=` in `/etc/kiji/kiji.env` and run `sudo systemctl restart kiji`.
-If you leave it empty, the app still works with local scoring only.
+Each user registers their own AI and translation API keys under Settings → AI API keys (設定 → AI の API キー) (registering, changing, and deleting a key require your current password, and a code if you use two-factor authentication).
+You can register keys for Claude, the OpenAI-compatible API, DeepL, Google Translate, OpenAI, and Gemini, and the costs are billed to the contract of the person who registered the key. Without a key, recommendations still work with local scoring only.
 
-To use an OpenAI-compatible API (such as Ollama) instead of Claude, write the endpoint and the model name (example for Ollama):
+- A key is used only for its owner's actions and for processing new articles of the feeds its owner subscribes to (AI scoring, headline translation, vulnerability annotation, and rebuilding page-monitoring rules). When several people subscribe to the same feed, the key of the one who has used it least goes first.
+- Translations, key points, and vulnerability annotations are saved with the article and also shown to the other users who can read the same article (including those without a key, at no extra cost).
+- Keys are stored encrypted and never shown on screen after they are registered. However, whoever administers the server can technically get at the keys. We recommend creating a key just for this app in each service and setting a spending limit on it.
+- To turn off AI for the whole server, the administrator writes `NEWS_AI_ENABLED=false` in `/etc/kiji/kiji.env`.
+
+To use an OpenAI-compatible API (such as Ollama) instead of Claude, the administrator writes the endpoint and the model name in `/etc/kiji/kiji.env` and runs `sudo systemctl restart kiji` (example for Ollama):
 
 ```bash
 NEWS_AI_PROVIDER=openai_compat
 NEWS_OPENAI_COMPAT_BASE_URL=http://127.0.0.1:11434/v1
 NEWS_OPENAI_COMPAT_MODEL=<model-name>
-# NEWS_OPENAI_COMPAT_API_KEY=   # only for services that need a key (such as OpenRouter)
+# NEWS_OPENAI_COMPAT_KEY_REQUIRED=true   # whether each user needs an API key (if empty, decided from the endpoint)
 ```
 
+- An endpoint of your own (the same server, LAN, or Tailscale) can be used by everyone without registering a key. A service on the internet (such as OpenRouter) can be used by each user who registers a key under Settings → AI API keys.
 - Ollama's default context length can be short, and then the input for AI scoring and body translation gets truncated. Set `OLLAMA_CONTEXT_LENGTH=32768` for the Ollama service (`sudo systemctl edit ollama`, and `Environment="OLLAMA_CONTEXT_LENGTH=32768"` under `[Service]`), or use a model created from a Modelfile with `PARAMETER num_ctx 32768`.
 - A local GPU can be slow, so the default time limit is 300 seconds (`NEWS_OPENAI_COMPAT_TIMEOUT`). With a server that does not support JSON schemas, kiji switches to another mode automatically.
 - Only when page monitoring builds its way of reading a page with AI, kiji waits at most about 65 seconds when adding a subscription and about 125 seconds in a periodic fetch, regardless of this setting. Slow models (for example, running on CPU only) may not finish in time, and then only the inference from the page structure is used (such attempts do not count toward the AI limits).
-- The endpoint may be on the LAN or Tailscale (the ban on internal addresses for feed fetching does not apply here). To use it for translation too, an administrator chooses "OpenAI 互換" (OpenAI-compatible) under Settings → Reading → Translation engine.
+- The endpoint may be on the LAN or Tailscale (the ban on internal addresses for feed fetching does not apply here). To use it for translation too, choose "OpenAI 互換" (OpenAI-compatible) under Settings → Reading → Translation engine (per user).
 - Recommendations found on the web work only with Claude. For other settings, see the `openai_compat` section of `deploy/kiji.env.example`.
 
-For translation only, you can also use services other than Claude. Add whichever of `DEEPL_API_KEY`, `GOOGLE_TRANSLATE_API_KEY`, `OPENAI_API_KEY`, and `GEMINI_API_KEY` you want to use to
-`/etc/kiji/kiji.env` and restart; then an administrator chooses the engine under Settings → Reading → Translation engine (設定 → 読み方 → 翻訳エンジン) (it applies to all users).
-See `deploy/kiji.env.example` for the format (an existing `kiji.env` is not overwritten on update, so add the lines by hand).
+For translation only, you can also use services other than Claude. Register a key for DeepL, Google Translate, OpenAI, or Gemini, and choose the engine under Settings → Reading → Translation engine (設定 → 読み方 → 翻訳エンジン) (per user).
+
+The server-wide API keys written in `/etc/kiji/kiji.env` for earlier versions (up to 0.1.41) are no longer used. At the first start after updating, they are moved to the administrator's account if there is exactly one administrator.
+If there are several administrators, they are not moved automatically, so run `sudo kiji-admin import-ai-keys <username>` to move them to the account of the person who will use them.
+After checking under Settings → AI API keys that they were moved, delete the API key lines from `kiji.env` and restart (while they remain, the admin screen shows "要対応" (action needed)). Other users cannot use AI until they register their own keys.
 
 ### 5. Add users
 
 Issue accounts under "Accounts (アカウント)" in the admin screen. The temporary password is shown only on the screen right after the account is issued.
+To use AI and translation, they also register their own API keys (see "AI settings" above).
 The other person's device must also be connected to the same Tailscale network (you can invite them with Tailscale's sharing feature).
 
 ## Tips
@@ -134,7 +145,7 @@ The other person's device must also be connected to the same Tailscale network (
 - The 10 recovery codes shown at that time are shown only once. Print them or otherwise keep them somewhere safe. If you cannot use the authenticator app, you can log in with a recovery code instead of a code (each works once).
 - If both the authenticator app and the recovery codes are lost, an administrator can turn it off with "2 段階認証を解除" (turn off two-factor authentication) on the admin screen (the administrator's own password is required). If the administrator is locked out, run `sudo kiji-admin reset-2fa <username>` on the server.
 - Too many wrong passwords or codes lock the login, and repeated locks last longer (up to 24 hours). To remove a lock right away, run `sudo kiji-admin unlock-login <username>`.
-- Setting `NEWS_SECRET_KEY` in `/etc/kiji/kiji.env` (for example, a value made with `openssl rand -base64 32`) encrypts the two-factor secrets inside the database. Do not change or remove it after setting it (no one's codes could be verified any more).
+- Setting `NEWS_SECRET_KEY` in `/etc/kiji/kiji.env` (for example, a value made with `openssl rand -base64 32`) encrypts the two-factor secrets inside the database. Do not change or remove it after setting it (no one's codes could be verified any more, and registered AI API keys would have to be registered again).
 
 ### Passkeys
 
@@ -336,6 +347,7 @@ sudo kiji-admin import-opml admin /path/to/feedly.opml   # put the file where th
 sudo kiji-admin backup                 # back up now
 sudo kiji-admin backups                # list backups
 sudo kiji-admin version                # installed version and running server version
+sudo kiji-admin import-ai-keys <username> # move the server-wide API keys of earlier versions to that account
 sudo kiji-admin reset-2fa <username>      # turn off two-factor authentication (when the app and recovery codes are lost)
 sudo kiji-admin unlock-login <username>   # remove a lock caused by failed logins
 sudo kiji-admin reset-passkeys <username> # delete all passkeys (when a device is lost)
@@ -348,6 +360,7 @@ sudo kiji-admin passkey-check            # check the passkey settings
 - Restore: Stop the service with `sudo systemctl stop kiji`, run `sudo kiji-admin restore <file>` (a name shown by `backups`, or a path), and when it finishes, start the service with `sudo systemctl start kiji`. You cannot restore while the service is running. Before restoring, the current database is saved in the same place as `news.db.pre-restore-<date>-<time>` (the 3 newest are kept). A restore logs everyone out, so log in again (passwords also go back to what they were when the backup was taken). A bare file name is looked for in the backup location.
 - Restoring also brings passkeys back to the time of the backup (passkeys deleted after that come back too, so check "設定 → パスキー" (Settings → Passkeys)).
 - Backups also contain the two-factor secrets (unencrypted unless `NEWS_SECRET_KEY` is set) and the Discord and Slack webhook URLs. Keep them away from other people when you copy them elsewhere.
+- Backups also contain the encrypted AI API keys, but not the key that encrypts them (`/var/lib/kiji/ai-keys.secret`, or `NEWS_SECRET_KEY`). When you restore on another server, move this key too, or register the API keys again.
 - Disk usage: The index for article search is kept inside the database, so the file gets larger by that amount (the more articles whose full text was fetched or translated, the larger it gets). Thumbnails for article lists (`/var/lib/kiji/thumbs`, a few tens of KB each) are kept up to `NEWS_THUMB_CACHE_MB` in total (1000MB by default), and anything over that is deleted oldest first.
 - Uninstall: After `sudo systemctl disable --now kiji kiji-backup.timer && sudo tailscale serve reset`, delete the locations in the table above and run `sudo userdel kiji`
 
@@ -359,13 +372,13 @@ Our rough estimate is about 2 to 3 dollars per 1,000 articles, but this has not 
 The number of articles scored per user in 24 hours is capped by `NEWS_AI_DAILY_LIMIT` (default 1,500). Articles over the limit are ranked by local scoring only.
 To reduce costs, you can change the model to `NEWS_AI_MODEL=claude-haiku-5-5` in `/etc/kiji/kiji.env`.
 
-When the translation engine is Claude, translation uses the same model. Headlines are limited to `NEWS_TITLE_TRANSLATE_DAILY_LIMIT` (default 2,000) per 24 hours in total, and body text to `NEWS_TRANSLATE_DAILY_LIMIT` (default 100) per user per 24 hours. Simply showing a saved translation does not count.
+When the translation engine is Claude, translation uses the same model. Headlines are limited to `NEWS_TITLE_TRANSLATE_DAILY_LIMIT` (default 2,000) per user per 24 hours, and body text to `NEWS_TRANSLATE_DAILY_LIMIT` (default 100) per user per 24 hours. Simply showing a saved translation does not count.
 Because translating body text produces long output, a long article is expected to cost about a few dozen yen each (a rough estimate, not measured).
 DeepL and Google Translate charge by character count (Google Translate Basic has a free tier of up to 500,000 characters per month, and HTML tags are also counted as characters).
 OpenAI and Gemini charge by tokens, and you can change the models with `NEWS_OPENAI_MODEL` and `NEWS_GEMINI_MODEL`.
 Even if you switch engines, articles that have already been translated show the saved translation (they are not translated again).
 The AI summaries in the vulnerability digest also use the same model: the headline and first 400 characters of articles identified as vulnerability articles are sent in batches of 40, and each article is summarized only once (shared among users).
-This is limited to `NEWS_VULN_AI_DAILY_LIMIT` (default 300; 0 disables AI) per 24 hours in total. Our rough estimate is around 4 dollars per 1,000 articles, but this has not been measured.
+This is limited to `NEWS_VULN_AI_DAILY_LIMIT` (default 300; 0 disables AI) per user per 24 hours. Our rough estimate is around 4 dollars per 1,000 articles, but this has not been measured.
 For users who have the digest turned on, vulnerability articles are left out of AI scoring for recommendations, which reduces that part of the scoring cost.
 For recommendations found on the web, web search in the Claude API costs 10 dollars per 1,000 searches (1 cent per search), plus token charges for reading the search results (the model is `NEWS_WEB_SEARCH_MODEL`, which defaults to the same as `NEWS_AI_MODEL`).
 Searches are limited to `NEWS_WEB_SEARCH_PER_RUN` (default 3) per run and `NEWS_WEB_SEARCH_DAILY_LIMIT` (default 10) per user per 24 hours, so the search fee itself is capped at 10 cents per user per day.
@@ -373,10 +386,11 @@ Token charges depend on the amount of search results and have not been measured.
 Key points (AI) sends the headline and body (up to 12,000 characters) of the article where you pressed the button (or of each article you open, if they are shown automatically), and receives three lines of key points. The model is `NEWS_SUMMARY_MODEL` (by default the same as `NEWS_AI_MODEL`). The saved key points of an article are reused for everyone, so there is no cost from the second time on.
 Each user can have up to `NEWS_SUMMARY_DAILY_LIMIT` (default 100; 0 disables the feature) new summaries made per 24 hours. With the default model, a long article is expected to cost a few cents each (a rough estimate, not measured). If you have key points shown automatically, a summary is made for each article you open, so the cost goes up.
 The unread digest, when summarizing with AI, calls AI once per folder (up to the 12 folders with the most articles) and sends the headline, first 360 characters and saved key points of the representative article of each topic, plus the interest profile. One digest covers up to `NEWS_DIGEST_MAX_ARTICLES` (default 300) articles, and each user can make up to `NEWS_DIGEST_DAILY_LIMIT` (default 5) per 24 hours. With the default model (`NEWS_DIGEST_MODEL`, by default the same as `NEWS_AI_MODEL`), summarizing 300 articles is expected to cost around 1 USD each time (a rough estimate, not measured). To keep costs down, set a cheaper model in `NEWS_DIGEST_MODEL`, or narrow the period or folder.
-Page monitoring for sites without a feed uses AI only when building the way to read a page and when rebuilding it after the site's layout changes (sending the page outline, up to 30,000 characters), up to `NEWS_PAGE_AI_DAILY_LIMIT` (default 20) times per 24 hours in total.
+Page monitoring for sites without a feed uses AI only when building the way to read a page and when rebuilding it after the site's layout changes (sending the page outline, up to 30,000 characters), up to `NEWS_PAGE_AI_DAILY_LIMIT` (default 20) times per 24 hours in total and 10 times per user.
 The cost of running on an OpenAI-compatible API depends on the service (with a local Ollama, only electricity). If you write prices (USD per 1M tokens) in `NEWS_OPENAI_COMPAT_PRICE_IN` and `NEWS_OPENAI_COMPAT_PRICE_OUT`, the admin screen shows an estimated cost.
 You can check how much has actually been used under "AI usage (AI の利用量)" in the admin screen. For Claude, it also shows an estimated cost calculated from the recorded token counts and web searches and a price table (for DeepL, Google Translate, OpenAI, and Gemini, only the amounts are shown). Check the exact charges in each service's console.
-If you leave `ANTHROPIC_API_KEY` empty, AI scoring is not used and the app runs with local scoring only.
+The costs go to the contract of the person who registered the API key. Because the limits are per user, the total used by the server grows as more people register keys.
+Recommendations for users without an API key use local scoring only, without AI scoring.
 
 ## Icon
 

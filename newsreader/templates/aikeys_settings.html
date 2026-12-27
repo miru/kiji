@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}AI の API キー{% endblock %}
+{% macro confirm_fields() %}
+<input name="password" type="password" autocomplete="current-password" required placeholder="現在のパスワード" aria-label="現在のパスワード(本人確認)">
+{% if needs_code %}<input name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="32" required placeholder="認証アプリのコード" aria-label="認証アプリのコード(本人確認)" spellcheck="false" autocapitalize="off">{% endif %}
+{% endmacro %}
+{% block body %}
+<main class="narrow">
+  <h1>AI の API キー</h1>
+  <p class="small"><a href="{{ root }}/settings">← 設定に戻る</a></p>
+  {% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+  {% if error %}<div class="flash error">{{ error }}</div>{% endif %}
+
+  <section class="card">
+    <h2>状態 {% if ai.ready %}<span class="pill ok">AI を使えます({{ ai_labels[ai.provider] }})</span>{% else %}<span class="pill warn">AI を使えません</span>{% endif %}</h2>
+    {% if not ai.ready %}<p>{{ ai.reason }}。おすすめはローカル判定だけで選びます。</p>{% endif %}
+    <p class="muted">AI・翻訳の機能は、ここに登録したあなたの API キーで動き、費用はあなたの契約に請求されます。ほかの利用者のキーを使うことも、あなたのキーがほかの利用者の操作に使われることもありません。</p>
+    <p class="muted small">見出しの翻訳と脆弱性の補足は、あなたが購読しているフィードの新着記事に対して自動で行います。フィードの無いページの監視では、読み取り方を作り直すときに、購読している人のうち 1 人のキーを使います。
+      作った翻訳・要点・補足は記事と一緒に保存し、同じ記事を読めるほかの利用者にも表示します(同じ記事に二重に費用をかけないため)。</p>
+  </section>
+
+  {% if ai.compat %}
+  <section class="card">
+    <h2>AI 機能に使うサービス</h2>
+    <form method="post" action="{{ root }}/settings/ai-keys/provider" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label class="engine"><span>サービス</span>
+        <select name="provider">
+          <option value="" {{ 'selected' if not ai.choice }}>自動</option>
+          {% for name in ('claude', 'openai_compat') %}
+          <option value="{{ name }}" {{ 'selected' if ai.choice == name }}>{{ ai_labels[name] }}{{ '' if ai.usable[name] else '(キー未登録)' }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <p class="muted small">選んだサービスが使えないときは、使えるほうに切り替わります。OpenAI 互換の接続先とモデルは管理者が設定します{% if not ai.compat_key_required %}(この接続先は、キーを登録しなくても使えます){% endif %}。Web で探すおすすめは Claude でだけ使えます。</p>
+      <div class="row-btns"><button class="btn primary" type="submit">保存</button></div>
+    </form>
+  </section>
+  {% endif %}
+
+  {% for s in ai.services %}
+  <section class="card" id="key-{{ s.name }}">
+    <h2>{{ s.label }}
+      {% if s.broken %}<span class="pill bad">読み出せません</span>
+      {% elif s.registered %}<span class="pill ok">登録済み</span>
+      {% else %}<span class="pill">未登録</span>{% endif %}</h2>
+    <p class="muted small">{{ {'claude': 'おすすめの AI 判定・要点・未読ダイジェスト・脆弱性の補足・Web で探すおすすめ・翻訳に使います。',
+                         'openai_compat': '管理者が設定した接続先で、AI 機能と翻訳に使います。'}.get(s.name, '翻訳にだけ使います。') }}</p>
+    {% if s.registered %}
+    <p class="small">{{ s.updated_at|jst }} に登録{% if s.broken %} · <span class="err">暗号化に使った鍵が変わったため、保存したキーを読み出せません。もう一度登録してください。</span>{% endif %}
+      {% if s.error %}<br><span class="err">{{ s.error }}({{ s.error_at|jst('%m/%d %H:%M') }})</span>{% endif %}</p>
+    {% endif %}
+    <details class="admin-reauth" {{ 'open' if s.broken }}>
+      <summary class="btn small ghost">{{ 'キーを変更' if s.registered else 'キーを登録' }}</summary>
+      <form method="post" action="{{ root }}/settings/ai-keys/{{ s.name }}" class="admin-reauth-form">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input name="key" type="password" autocomplete="off" maxlength="600" required placeholder="API キー" aria-label="{{ s.label }} の API キー" spellcheck="false" autocapitalize="off">
+        {{ confirm_fields() }}
+        <button class="btn small primary" type="submit">{{ '変更する' if s.registered else '登録する' }}</button>
+      </form>
+    </details>
+    {% if s.registered %}
+    <details class="admin-reauth">
+      <summary class="btn small ghost">キーを削除</summary>
+      <form method="post" action="{{ root }}/settings/ai-keys/{{ s.name }}/delete" class="admin-reauth-form js-confirm" data-confirm="{{ s.label }} の API キーを削除しますか?">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        {{ confirm_fields() }}
+        <button class="btn small danger" type="submit">削除する</button>
+      </form>
+    </details>
+    {% endif %}
+  </section>
+  {% endfor %}
+
+  <section class="card">
+    <h2>あなたのキーの利用量</h2>
+    <div class="table-scroll"><table class="table compact">
+      <thead><tr><th>期間</th><th class="num">呼び出し</th><th class="num">入力トークン</th><th class="num">出力トークン</th><th class="num">Web 検索</th><th class="num">文字数</th><th class="num">概算費用</th></tr></thead>
+      <tbody>
+      {% for p in ai_usage %}
+      <tr><td class="nowrap">{{ p.label }}</td><td class="num">{{ '{:,}'.format(p.total.calls) }}</td>
+        <td class="num">{{ '{:,}'.format(p.total.input + p.total.cache_read + p.total.cache_write) }}</td>
+        <td class="num">{{ '{:,}'.format(p.total.output) }}</td><td class="num">{{ '{:,}'.format(p.total.searches) }}</td>
+        <td class="num">{{ '{:,}'.format(p.total.chars) }}</td><td class="num">{{ p.total.cost_label }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+    <p class="muted small">概算費用は Claude の分{% if ai.compat %}(単価を設定していれば OpenAI 互換の分も){% endif %}だけの目安です。請求額は各サービスの管理画面で確かめてください。</p>
+  </section>
+
+  <section class="card">
+    <h2>キーの扱い</h2>
+    <p class="muted small">キーは暗号化してサーバーに保存し、登録したあとは画面に表示しません。サーバーを管理する人は、仕組みのうえではキーを取り出せます。信頼できるサーバーにだけ登録し、サービス側でこのアプリ専用のキーを作って、使用量の上限を設定しておくことをおすすめします。</p>
+  </section>
+</main>
+{% endblock %}

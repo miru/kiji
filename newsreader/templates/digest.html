@@ -55,7 +55,7 @@
         <button type="submit" class="btn primary small" {{ 'disabled' if running }}>作る</button>
       </form>
       <p class="muted small">
-        {% if ai_available %}AI でまとめると、フォルダごとに話題をまとめた記事を AI が書きます(フォルダの数だけ AI を呼びます。数十秒から数分かかります)。{% else %}AI 機能(Claude API または OpenAI 互換 API)が無効なため、同じニュースをまとめて見出しで並べます。{% endif %}
+        {% if ai_available %}AI でまとめると、フォルダごとに話題をまとめた記事を AI が書きます(フォルダの数だけ AI を呼びます。数十秒から数分かかります)。{% else %}AI を使えないため(設定の「AI の API キー」)、同じニュースをまとめて見出しで並べます。{% endif %}
         1 回にまとめるのは、おすすめ度の高い順に最大 {{ max_articles }} 件です(フォルダの偏りが出ないよう、フォルダから順番に選びます)。
         ダイジェストを読んだだけでは既読になりません。
       </p>

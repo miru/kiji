@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from newsreader import summarize
 from newsreader.app import create_app
 
-from .conftest import make_user
+from .conftest import give_key, make_user
 from .test_flow import _csrf, _foreign_setup, _login
 
 LONG_EN = "".join(f"<p>Paragraph {i}: the company said the new chip is faster and uses less power.</p>" for i in range(20))
@@ -125,7 +125,7 @@ def test_endpoint_and_pages(db, settings, monkeypatch):
     uid, ids = _foreign_setup(db)
     db.execute("UPDATE articles SET summary_html = ? WHERE id = ?", (LONG_EN, ids["en"]))
     fake = _FakeClaude(points=["<script>alert(1)</script> を含む見出し", "二つ目", "三つ目"])
-    monkeypatch.setattr("newsreader.recommend._client", lambda: fake)
+    monkeypatch.setattr("newsreader.recommend._client", lambda settings: fake)
 
     # API キーが無いとボタンも設定の欄も出さない
     client = TestClient(create_app(settings, db))
@@ -134,6 +134,7 @@ def test_endpoint_and_pages(db, settings, monkeypatch):
     assert "summary_auto" not in client.get("/settings").text
 
     s = _on(settings)
+    give_key(db, s, uid)
     client = TestClient(create_app(s, db))
     _login(client)
     html = client.get(f"/a/{ids['en']}").text
