@@ -354,6 +354,28 @@ def test_thumb_endpoint_redirects_to_noimage(db, settings, monkeypatch):
     assert r.status_code == 302 and re.search(r"/static/noimage\.svg\?v=\d+$", r.headers["location"])
 
 
+@pytest.mark.parametrize("prefix", ["/kiji", ""])   # プロキシが接頭辞を付けたままでも、外していても
+def test_thumb_noimage_redirect_under_root_path(db, settings, monkeypatch, prefix):
+    """サブパス(NEWS_ROOT_PATH)の下でも、NO IMAGE の転送先の接頭辞は 1 つだけ(/kiji/kiji/… にならない)。"""
+    uid = make_user(db)
+    aid = _article(db, uid, url="https://news.example.org/noimg")
+
+    async def fake_fetch(url, limit, *, page):
+        return b"<html></html>", url
+    monkeypatch.setattr(thumbs, "default_fetch", lambda settings: fake_fetch)
+    c = _client(db, dataclasses.replace(settings, root_path="/kiji"))
+    c.post("/kiji/login", data={"username": "sato", "password": "correct-horse-1", "next": "/"})
+    # ブラウザは /kiji/… を開くので、プロキシが接頭辞を外しても Cookie(Path=/kiji/)は届く
+    cookie = {"Cookie": f"kiji_session={c.cookies['kiji_session']}"}
+    r = c.get(f"{prefix}/thumb/{aid}", headers=cookie, follow_redirects=False)
+    assert r.status_code == 302
+    assert re.fullmatch(r"/kiji/static/noimage\.svg\?v=\d+", r.headers["location"])
+    # 転送先をたどると画像が届き、一覧が直接使うパスとも同じ
+    img = c.get(r.headers["location"])
+    assert img.status_code == 200 and img.headers["content-type"].startswith("image/svg+xml")
+    assert f'src="{r.headers["location"]}"' in c.get("/kiji/?view=all").text
+
+
 def test_list_shows_thumbnails_and_setting_turns_them_off(db, settings):
     uid = make_user(db)
     a_img = _article(db, uid, url="https://news.example.org/x1", image="https://cdn.example.org/x1.png")

@@ -1136,7 +1136,8 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             raise HTTPException(404, "記事が見つかりません。")
         data = await thumbs.ensure(db, settings, article_id)
         if data is None:
-            return RedirectResponse(f"{root}/static/noimage.svg?v={NOIMAGE_VERSION}", status_code=302)
+            # 接頭辞(root)は RootPathMiddleware が付ける(ここで付けると二重になる)
+            return RedirectResponse(f"/static/noimage.svg?v={NOIMAGE_VERSION}", status_code=302)
         return Response(content=data, media_type="image/webp", headers={
             "Cache-Control": "private, max-age=604800",
             # 画像として直接開かれても、何も読み込ませず、スクリプトも動かさない
