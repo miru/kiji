@@ -87,7 +87,7 @@ def test_seal_roundtrip_and_tamper_detection(monkeypatch):
     monkeypatch.setenv("NEWS_SECRET_KEY", "k" * 32)
     secret = twofa.generate_secret()
     sealed = twofa.seal(secret, 7)
-    assert sealed.startswith("enc1:") and secret not in sealed
+    assert sealed.startswith("enc2:") and secret not in sealed
     assert twofa.seal(secret, 7) != sealed  # 毎回ちがう nonce
     assert twofa.unseal(sealed, 7) == secret
     with pytest.raises(twofa.SecretUnavailable):
@@ -96,7 +96,16 @@ def test_seal_roundtrip_and_tamper_detection(monkeypatch):
     blob = bytearray(base64.b64decode(sealed[5:]))
     blob[20] ^= 1
     with pytest.raises(twofa.SecretUnavailable):
-        twofa.unseal("enc1:" + base64.b64encode(bytes(blob)).decode(), 7)
+        twofa.unseal("enc2:" + base64.b64encode(bytes(blob)).decode(), 7)
+    with pytest.raises(twofa.SecretUnavailable):
+        twofa.unseal("enc2:!!!", 7)
+    # 旧 enc1: 形式との後方互換・改ざん検知
+    legacy = twofa._seal_v1(secret, 7)
+    assert legacy.startswith("enc1:") and twofa.unseal(legacy, 7) == secret
+    lblob = bytearray(base64.b64decode(legacy[5:]))
+    lblob[20] ^= 1
+    with pytest.raises(twofa.SecretUnavailable):
+        twofa.unseal("enc1:" + base64.b64encode(bytes(lblob)).decode(), 7)
     with pytest.raises(twofa.SecretUnavailable):
         twofa.unseal("enc1:!!!", 7)
     monkeypatch.setenv("NEWS_SECRET_KEY", "x" * 32)
@@ -448,10 +457,14 @@ def _login_2fa(client, secret, username="sato"):
 def test_regenerate_recovery_codes_requires_code(app_client, db, clock):
     uid, secret, codes = _enabled_user(app_client, db, clock)
     csrf = _login_2fa(app_client, secret)
-    r = app_client.post("/settings/2fa/recovery", data={"code": "", "csrf": csrf}, follow_redirects=False)
+    r = app_client.post("/settings/2fa/recovery", data={"password": PW, "code": "", "csrf": csrf}, follow_redirects=False)
     assert r.status_code == 303 and "error=" in r.headers["location"]
     clock.advance()
-    r = app_client.post("/settings/2fa/recovery", data={"code": twofa.totp(secret), "csrf": csrf})
+    r = app_client.post("/settings/2fa/recovery", data={"password": "", "code": twofa.totp(secret), "csrf": csrf},
+                        follow_redirects=False)
+    assert r.status_code == 303 and "error=" in r.headers["location"]
+    clock.advance()
+    r = app_client.post("/settings/2fa/recovery", data={"password": PW, "code": twofa.totp(secret), "csrf": csrf})
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     new = re.findall(r"<li><code>([^<]+)</code></li>", r.text)
     assert len(new) == 10 and not set(new) & set(codes)
@@ -508,9 +521,9 @@ def test_locked_user_cannot_guess_via_settings(app_client, db, clock):
     uid, secret, codes = _enabled_user(app_client, db, clock)
     csrf = _login_2fa(app_client, secret)
     for _ in range(auth.MAX_FAILURES):
-        app_client.post("/settings/2fa/recovery", data={"code": "zzzz-zzzz-zzzz", "csrf": csrf})
+        app_client.post("/settings/2fa/recovery", data={"password": PW, "code": "zzzz-zzzz-zzzz", "csrf": csrf})
     assert auth.is_locked(db, "sato")
-    r = app_client.post("/settings/2fa/recovery", data={"code": codes[0], "csrf": csrf}, follow_redirects=False)
+    r = app_client.post("/settings/2fa/recovery", data={"password": PW, "code": codes[0], "csrf": csrf}, follow_redirects=False)
     assert "error=" in r.headers["location"]
     assert twofa.remaining_recovery_codes(db, uid) == 10  # ロック中は確かめない(使用済みにもしない)
 
@@ -567,7 +580,7 @@ def test_secret_encrypted_at_rest_when_key_set(app_client, db, clock, monkeypatc
     monkeypatch.setenv("NEWS_SECRET_KEY", "test-secret-key-0123456789abcdef")
     uid, secret, _ = _enabled_user(app_client, db, clock)
     stored = db.one("SELECT totp_secret FROM users WHERE id = ?", (uid,))["totp_secret"]
-    assert stored.startswith("enc1:") and secret not in stored
+    assert stored.startswith("enc2:") and secret not in stored
     _login_2fa(app_client, secret)
     # 鍵が無くなると TOTP は確かめられない(リカバリーコードは使える)
     monkeypatch.delenv("NEWS_SECRET_KEY")
@@ -586,7 +599,7 @@ def test_plain_secret_is_sealed_after_key_is_added(app_client, db, clock, monkey
     monkeypatch.setenv("NEWS_SECRET_KEY", "test-secret-key-0123456789abcdef")
     _login_2fa(app_client, secret)
     stored = db.one("SELECT totp_secret FROM users WHERE id = ?", (uid,))["totp_secret"]
-    assert stored.startswith("enc1:") and twofa.unseal(stored, uid) == secret
+    assert stored.startswith("enc2:") and twofa.unseal(stored, uid) == secret
 
 
 def test_other_user_cannot_see_or_change_2fa(settings, db, clock):

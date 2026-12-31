@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import re
@@ -752,7 +753,10 @@ async def _fetch_page_feed(client: httpx.AsyncClient, db: Database, feed, settin
         _mark_error(db, feed, MSG_NOT_HTML, settings.fetch_interval_min)
         return FetchResult(feed["id"], False, message=MSG_NOT_HTML)
     payer, mine = await asyncio.to_thread(ai_payer, db, settings, feed["id"])
-    out = await asyncio.to_thread(process_page, db, feed, body, ctype, str(resp.url), mine, ai_client, guard, payer)
+    loop = asyncio.get_running_loop()
+    out = await loop.run_in_executor(
+        _pagefeed_pool, process_page, db, feed, body, ctype, str(resp.url), mine, ai_client, guard, payer,
+    )
     if out.busy:
         # 解析用のプロセスが空かなかった(ほかのページの解析で混んでいた): エラーにも間隔の延長にもせず、
         # 状態を変えないまま次の取得でやり直す(next_fetch_at は変えないので、次の周回でまた期限になる)
@@ -774,6 +778,9 @@ async def _fetch_page_feed(client: httpx.AsyncClient, db: Database, feed, settin
 
 
 # --- 購読の追加 -----------------------------------------------------------------------
+
+_pagefeed_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kiji-pagefeed")
+
 
 @dataclass
 class AddResult:
@@ -855,7 +862,8 @@ async def subscribe(db: Database, settings: Settings, user_id: int, url: str, fo
         except Busy:
             return None, "", MSG_BUSY
     try:
-        built, ptitle, err = await asyncio.wait_for(asyncio.to_thread(build), SUBSCRIBE_BUILD_TIMEOUT)
+        loop = asyncio.get_running_loop()
+        built, ptitle, err = await asyncio.wait_for(loop.run_in_executor(_pagefeed_pool, build), SUBSCRIBE_BUILD_TIMEOUT)
     except asyncio.TimeoutError:
         # 見捨てたスレッドは、この後で AI の枠を新たに予約しない
         guard.abandon()

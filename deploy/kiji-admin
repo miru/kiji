@@ -13,9 +13,8 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "sudo kiji-admin ... として実行してください。" >&2
   exit 1
 fi
-set -a
-. "$ENV_FILE"
-set +a
+# kiji.env は root 権限のシェルで source せず(コマンド実行の防止)、また API キー等の秘密を
+# コマンドライン引数(/proc/<pid>/cmdline)に載せないよう、kiji ユーザーで動く Python 側で安全に読み込む。
 # restore などに相対パスで渡されたファイルを、呼び出したディレクトリから探せるようにする
 CALLER_CWD="$PWD"
 cd /opt/kiji/app
@@ -35,12 +34,8 @@ exec 3<&0  # 非対話の sh は、裏で動かすコマンドの標準入力を
 # kiji.env の値は環境変数のまま引き継がれる。秘密の値(API キー・NEWS_SECRET_KEY)は、ほかの利用者も ps で見られる
 # コマンドの引数には書かない
 setsid runuser -u kiji -- env \
-  NEWS_DATA_DIR="${NEWS_DATA_DIR:-/var/lib/kiji}" \
-  NEWS_AI_MODEL="${NEWS_AI_MODEL:-claude-opus-5-5}" \
-  NEWS_AI_DAILY_LIMIT="${NEWS_AI_DAILY_LIMIT:-1500}" \
-  NEWS_FETCH_INTERVAL_MIN="${NEWS_FETCH_INTERVAL_MIN:-30}" \
-  NEWS_RETENTION_DAYS="${NEWS_RETENTION_DAYS:-60}" \
-  NEWS_PICK_WINDOW_HOURS="${NEWS_PICK_WINDOW_HOURS:-72}" \
+  KIJI_ENV_FILE="$ENV_FILE" \
+  KIJI_DEFAULT_DATA_DIR=/var/lib/kiji \
   KIJI_CALLER_CWD="$CALLER_CWD" \
   HOME=/var/lib/kiji \
   /opt/kiji/venv/bin/python -m newsreader "$@" <&3 3<&- &

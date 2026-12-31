@@ -450,7 +450,7 @@ def _quoted(text: str | None) -> str:
     return json.dumps(text or "", ensure_ascii=False)
 
 
-def _user_context(db: Database, user_id: int, profile: str) -> str:
+def _user_context(db: Database, user_id: int, profile: str, *, include_disliked: bool = True) -> str:
     liked = db.query(
         """SELECT a.title FROM user_articles ua JOIN articles a ON a.id = ua.article_id
            WHERE ua.user_id = ? AND (ua.feedback > 0 OR ua.starred = 1)
@@ -463,7 +463,7 @@ def _user_context(db: Database, user_id: int, profile: str) -> str:
            WHERE ua.user_id = ? AND ua.feedback < 0
            GROUP BY COALESCE(a.url_base, a.id) ORDER BY MAX(a.published_at) DESC LIMIT 30""",
         (user_id,),
-    )
+    ) if include_disliked else []
     # 見出し(フィードの配信元が書いたもの)と興味プロファイル(フィード名から作ったものや AI が書き直したものを
     # 含む)は、それぞれ JSON の文字列にして渡す(区切りの閉じタグを書いて、外に指示を置けないように)
     parts = ["<interest_profile>", _quoted(profile.strip() or "(未設定)"), "</interest_profile>"]
@@ -491,15 +491,17 @@ def ai_score_articles(db: Database, user_id: int, profile: str, candidates, sett
     if not todo:
         return 0
     client = client or _client(settings)
+    # system ロールには固定のシステム指示だけを置き、外部記事の見出しを含みうる利用者コンテキストは
+    # user メッセージ側に配置してプロンプトインジェクションの権限昇格を防ぐ
     system = [
-        {"type": "text", "text": AI_SYSTEM},
-        {"type": "text", "text": _user_context(db, user_id, profile), "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": AI_SYSTEM, "cache_control": {"type": "ephemeral"}},
     ]
+    user_ctx = _user_context(db, user_id, profile)
     scored = 0
     # 1 回の呼び出しには同じフィード(配信元)の記事だけを入れる。ほかのフィードの記事に書かれた指示で、
     # 別のフィードの記事の点数や理由を書き換えられないように(source_keys)。呼び出しの回数は MAX_SOURCE_CALLS まで
     for batch in source_batches(db, todo, settings.ai_batch_size)[:MAX_SOURCE_CALLS]:
-        lines = ["<articles>"]
+        lines = [user_ctx, "", "<articles>"]
         for c in batch:
             snippet = (c["text_snippet"] or "")[:160].replace("\n", " ")
             lines.append(json.dumps({"id": c["id"], "folder": c["folder"], "feed": c["feed_title"],
@@ -597,9 +599,10 @@ def ai_refine_profile(db: Database, user_id: int, profile: str, settings: Settin
         _user_context(db, user_id, profile), PROFILE_SCHEMA, "medium",
     )
     data = _response_json(resp)
-    if not data or not data.get("profile", "").strip():
+    if not data or not isinstance(data.get("profile"), str):
         return None
-    return data["profile"].strip()
+    cleaned = strip_links(data["profile"]).strip()[:4000]
+    return cleaned or None
 
 
 # --- まとめて実行 -------------------------------------------------------------

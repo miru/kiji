@@ -136,8 +136,8 @@ def test_worker_timeout_kills_evaluation_and_recovers():
 
 
 def test_worker_result_unpickler_and_environment(monkeypatch):
-    with pytest.raises(pickle.UnpicklingError):
-        pagerule._Unpickler(io.BytesIO(pickle.dumps((True, os.system)))).load()
+    # IPC は pickle を使わず JSON だけを使うため、pickle のペイロードは拒否される
+    assert not hasattr(pagerule, "_Unpickler")
     seen = {}
 
     def fake_popen(args, **kw):
@@ -147,8 +147,8 @@ def test_worker_result_unpickler_and_environment(monkeypatch):
     monkeypatch.setattr(pagerule.subprocess, "Popen", fake_popen)
     with pytest.raises(pagerule.WorkerError):
         pagerule._Worker().call(b"x", 1)
-    # 子プロセスには API キーなどの環境変数を渡さない。-I で PYTHONPATH なども無視する
-    assert set(seen["env"]) == {"PATH", "LANG", "LC_ALL"} and "-I" in seen["args"]
+    # 子プロセスには API キーなどの環境変数を渡さない。-I・-B で PYTHONPATH や .pyc 書き込みも防ぐ
+    assert set(seen["env"]) == {"PATH", "LANG", "LC_ALL"} and "-I" in seen["args"] and "-B" in seen["args"]
 
 
 def test_process_page_timeout_keeps_rule(db, settings, monkeypatch):

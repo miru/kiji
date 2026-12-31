@@ -24,7 +24,7 @@ JSON_FEED_LATE = json.dumps({
 }).encode()
 RSS_LONG_COMMENT = (b'<?xml version="1.0" encoding="UTF-8"?>\n<!-- <html> ' + b"c" * 9000 + b" -->\n"
                     + RSS.split(b"?>", 1)[1])
-RSS_DOCTYPE_SUBSET = (b'<?xml version="1.0"?>\n<!DOCTYPE rss [\n<!ENTITY site "kaku">\n]>\n'
+RSS_DOCTYPE_SUBSET = (b'<?xml version="1.0"?>\n<!DOCTYPE rss [\n<!ELEMENT rss ANY>\n]>\n'
                       + RSS.split(b"?>", 1)[1])
 
 

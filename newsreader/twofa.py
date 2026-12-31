@@ -123,7 +123,9 @@ class SecretUnavailable(Exception):
     """暗号化した秘密鍵を復号できない(NEWS_SECRET_KEY が無い・変わった・データが壊れた)。"""
 
 
-_ENC_PREFIX = "enc1:"
+_ENC1_PREFIX = "enc1:"
+_ENC2_PREFIX = "enc2:"
+_ENC_PREFIX = _ENC2_PREFIX
 
 
 def _keys() -> tuple[bytes, bytes] | None:
@@ -133,6 +135,13 @@ def _keys() -> tuple[bytes, bytes] | None:
     k = raw.encode()
     return (hmac.new(k, b"kiji-totp-enc-v1", hashlib.sha256).digest(),
             hmac.new(k, b"kiji-totp-mac-v1", hashlib.sha256).digest())
+
+
+def _aesgcm_key() -> bytes | None:
+    raw = os.environ.get("NEWS_SECRET_KEY", "").strip()
+    if not raw:
+        return None
+    return hmac.new(raw.encode(), b"kiji-totp-aesgcm-v2", hashlib.sha256).digest()
 
 
 def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
@@ -148,8 +157,7 @@ def _aad(user_id: int) -> bytes:
     return f"kiji-totp|{int(user_id)}|".encode()
 
 
-def seal(secret: str, user_id: int) -> str:
-    """保存する形にする。NEWS_SECRET_KEY が無ければそのまま(Base32 の文字列)。"""
+def _seal_v1(secret: str, user_id: int) -> str:
     keys = _keys()
     if keys is None:
         return secret
@@ -158,31 +166,58 @@ def seal(secret: str, user_id: int) -> str:
     pt = secret.encode("ascii")
     ct = bytes(a ^ b for a, b in zip(pt, _keystream(enc_key, nonce, len(pt))))
     tag = hmac.new(mac_key, _aad(user_id) + nonce + ct, hashlib.sha256).digest()
-    return _ENC_PREFIX + base64.b64encode(nonce + ct + tag).decode("ascii")
+    return _ENC1_PREFIX + base64.b64encode(nonce + ct + tag).decode("ascii")
+
+
+def seal(secret: str, user_id: int) -> str:
+    """保存する形にする。NEWS_SECRET_KEY があれば AES-256-GCM(enc2:) で暗号化する。無ければ平文。"""
+    key = _aesgcm_key()
+    if key is None:
+        return secret
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = secrets.token_bytes(12)
+    ct = AESGCM(key).encrypt(nonce, secret.encode("ascii"), _aad(user_id))
+    return _ENC2_PREFIX + base64.b64encode(nonce + ct).decode("ascii")
 
 
 def unseal(stored: str, user_id: int) -> str:
-    if not stored.startswith(_ENC_PREFIX):
-        return stored
-    keys = _keys()
-    if keys is None:
-        raise SecretUnavailable("NEWS_SECRET_KEY が設定されていません")
-    enc_key, mac_key = keys
-    try:
-        blob = base64.b64decode(stored[len(_ENC_PREFIX):], validate=True)
-    except (ValueError, TypeError):
-        raise SecretUnavailable("形式が不正です") from None
-    if len(blob) < 16 + 1 + 32:
-        raise SecretUnavailable("形式が不正です")
-    nonce, ct, tag = blob[:16], blob[16:-32], blob[-32:]
-    expected = hmac.new(mac_key, _aad(user_id) + nonce + ct, hashlib.sha256).digest()
-    if not hmac.compare_digest(tag, expected):
-        raise SecretUnavailable("NEWS_SECRET_KEY が違うか、データが壊れています")
-    return bytes(a ^ b for a, b in zip(ct, _keystream(enc_key, nonce, len(ct)))).decode("ascii")
+    if stored.startswith(_ENC2_PREFIX):
+        key = _aesgcm_key()
+        if key is None:
+            raise SecretUnavailable("NEWS_SECRET_KEY が設定されていません")
+        try:
+            blob = base64.b64decode(stored[len(_ENC2_PREFIX):], validate=True)
+        except (ValueError, TypeError):
+            raise SecretUnavailable("形式が不正です") from None
+        if len(blob) < 12 + 1 + 16:
+            raise SecretUnavailable("形式が不正です")
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        try:
+            return AESGCM(key).decrypt(blob[:12], blob[12:], _aad(user_id)).decode("ascii")
+        except (InvalidTag, ValueError, UnicodeDecodeError):
+            raise SecretUnavailable("NEWS_SECRET_KEY が違うか、データが壊れています") from None
+    if stored.startswith(_ENC1_PREFIX):
+        keys = _keys()
+        if keys is None:
+            raise SecretUnavailable("NEWS_SECRET_KEY が設定されていません")
+        enc_key, mac_key = keys
+        try:
+            blob = base64.b64decode(stored[len(_ENC1_PREFIX):], validate=True)
+        except (ValueError, TypeError):
+            raise SecretUnavailable("形式が不正です") from None
+        if len(blob) < 16 + 1 + 32:
+            raise SecretUnavailable("形式が不正です")
+        nonce, ct, tag = blob[:16], blob[16:-32], blob[-32:]
+        expected = hmac.new(mac_key, _aad(user_id) + nonce + ct, hashlib.sha256).digest()
+        if not hmac.compare_digest(tag, expected):
+            raise SecretUnavailable("NEWS_SECRET_KEY が違うか、データが壊れています")
+        return bytes(a ^ b for a, b in zip(ct, _keystream(enc_key, nonce, len(ct)))).decode("ascii")
+    return stored
 
 
 def is_sealed(stored: str | None) -> bool:
-    return bool(stored) and stored.startswith(_ENC_PREFIX)
+    return bool(stored) and stored.startswith((_ENC2_PREFIX, _ENC1_PREFIX))
 
 
 # --- リカバリーコード -----------------------------------------------------------
@@ -359,8 +394,8 @@ def verify_totp_for_user(db: Database, user_id: int, code: str) -> bool:
     if db.execute("UPDATE users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)",
                   (step, user_id, step)) != 1:
         return False
-    if not is_sealed(row["totp_secret"]) and _keys() is not None:
-        # NEWS_SECRET_KEY を後から設定したときは、使ったときに暗号化して保存し直す
+    if not row["totp_secret"].startswith(_ENC2_PREFIX) and _aesgcm_key() is not None:
+        # NEWS_SECRET_KEY を後から設定したとき、または旧 enc1: 形式は使ったときに enc2:(AES-GCM) へ更新する
         db.execute("UPDATE users SET totp_secret = ? WHERE id = ? AND totp_secret = ?",
                    (seal(secret, user_id), user_id, row["totp_secret"]))
     return True

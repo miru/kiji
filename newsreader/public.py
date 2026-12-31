@@ -35,8 +35,39 @@ PUBLIC_MAX_CONCURRENCY = 64
 _DROP_HEADERS = (b"cookie",)
 
 
+_SECURITY_HEADERS = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"no-referrer"),
+    (b"x-frame-options", b"DENY"),
+)
+
+
 def is_public(request) -> bool:
     return bool(request.scope.get(SCOPE_KEY))
+
+
+def _xff_ip(headers) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """X-Forwarded-For のいちばん右(直近プロキシが付与した値)を IP アドレスとして返す。無ければ None。"""
+    values = [v for k, v in headers if k.lower() == b"x-forwarded-for"]
+    if not values:
+        return None
+    last = values[-1].decode("latin-1").split(",")[-1].strip()
+    try:
+        ip = ipaddress.ip_address(last)
+    except ValueError:
+        return None
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip
+
+
+def client_ip(request) -> str | None:
+    """レート制限用の送信元 IP。公開の受け口では X-Forwarded-For の右端を使い(無ければ None)、
+    それ以外では直接の接続元 IP を返す。"""
+    if is_public(request):
+        ip = _xff_ip(request.scope.get("headers", []))
+        return str(ip) if ip is not None else None
+    return request.client.host if request.client else None
 
 
 class PublicGate:
@@ -66,6 +97,10 @@ class PublicGate:
             return  # WebSocket は受け付けない(接続を受け入れずに閉じる)
         path = self.aliases.get(scope.get("path", ""))
         if path is None:
+            # 送信元 IP 制限があるときに許可外の IP へ 307 を返すと内部の NEWS_BASE_URL が漏れるため 404 にする
+            if self.settings.public_allow_ips and not self._allowed(scope):
+                await _json(send, 404, {"detail": "Not Found"})
+                return
             await self._not_here(scope, send)
             return
         if self.settings.public_allow_ips and not self._allowed(scope):
@@ -80,16 +115,9 @@ class PublicGate:
         await self.app(scope, receive, send)
 
     def _allowed(self, scope) -> bool:
-        values = [v for k, v in scope.get("headers", []) if k.lower() == b"x-forwarded-for"]
-        if not values:
+        ip = _xff_ip(scope.get("headers", []))
+        if ip is None:
             return False
-        last = values[-1].decode("latin-1").split(",")[-1].strip()
-        try:
-            ip = ipaddress.ip_address(last)
-        except ValueError:
-            return False
-        if ip.version == 6 and ip.ipv4_mapped:
-            ip = ip.ipv4_mapped
         return any(ip in net for net in self.settings.public_allow_ips)
 
     async def _not_here(self, scope, send):
@@ -101,7 +129,7 @@ class PublicGate:
                 location = base.rstrip("/") + "/"
             await send({"type": "http.response.start", "status": 307,
                         "headers": [(b"location", location.encode("ascii")), (b"content-length", b"0"),
-                                    (b"cache-control", b"no-store")]})
+                                    (b"cache-control", b"no-store"), *_SECURITY_HEADERS]})
             await send({"type": "http.response.body", "body": b""})
             return
         await _json(send, 404, {"detail": "Not Found"})
@@ -111,7 +139,8 @@ async def _json(send, status: int, data: dict) -> None:
     body = json.dumps(data).encode()
     await send({"type": "http.response.start", "status": status,
                 "headers": [(b"content-type", b"application/json"),
-                            (b"content-length", str(len(body)).encode()), (b"cache-control", b"no-store")]})
+                            (b"content-length", str(len(body)).encode()), (b"cache-control", b"no-store"),
+                            *_SECURITY_HEADERS]})
     await send({"type": "http.response.body", "body": body})
 
 

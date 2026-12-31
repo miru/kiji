@@ -34,7 +34,7 @@
     <p class="muted small">トークンはパスワードと同じように扱ってください。漏れたら下の一覧から失効させてください。</p>
 
     <h3 class="sub-head">Claude Code(Mac のターミナル)</h3>
-    <pre class="mcp-snippet"><code>claude mcp add --transport http --scope user kiji {{ endpoint }} \
+    <pre class="mcp-snippet"><code>claude mcp add --transport http --scope user kiji '{{ endpoint }}' \
   --header "Authorization: Bearer {{ new_token }}"</code></pre>
     <p class="muted small">登録したら <code>claude mcp list</code> で「Connected」になることを確かめます。トークンは Claude Code の設定ファイル(~/.claude.json)に保存されます。</p>
 
@@ -50,7 +50,7 @@ printf '%s\n' '{{ new_token }}' &gt; ~/.config/kiji/mcp-token &amp;&amp; chmod 6
     "kiji": {
       "command": "/usr/bin/python3",
       "args": ["/Users/あなた/.config/kiji/{{ bridge_name }}",
-               "--url", "{{ endpoint }}",
+               "--url", {{ endpoint|tojson }},
                "--token-file", "/Users/あなた/.config/kiji/mcp-token"]
     }
   }

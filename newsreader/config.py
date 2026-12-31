@@ -362,7 +362,47 @@ def _choice_env(name: str, allowed: tuple, default: str) -> str:
 # --- /openai_compat ---
 
 
+def parse_env_file(path: Path) -> dict[str, str]:
+    """systemd の EnvironmentFile 形式(KEY=VALUE)をシェル実行なしで安全に読み込む。"""
+    out: dict[str, str] = {}
+    text = path.read_text(encoding="utf-8")
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if not key or not all(c.isalnum() or c == "_" for c in key) or key[0].isdigit():
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            quote = val[0]
+            val = val[1:-1]
+            if quote == '"':
+                val = val.replace('\\"', '"').replace("\\\\", "\\")
+        out[key] = val
+    return out
+
+
+def _load_env_file() -> None:
+    """KIJI_ENV_FILE が指定されているとき(kiji-admin 経由など)、kiji.env を安全に環境変数へ読み込む。"""
+    env_file = (os.environ.get("KIJI_ENV_FILE") or "").strip()
+    if env_file:
+        p = Path(env_file)
+        try:
+            for k, v in parse_env_file(p).items():
+                os.environ.setdefault(k, v)
+        except OSError as e:
+            log.warning("環境変数ファイル %s を読み込めませんでした: %s", env_file, e)
+    default_data = (os.environ.get("KIJI_DEFAULT_DATA_DIR") or "").strip()
+    if default_data:
+        os.environ.setdefault("NEWS_DATA_DIR", default_data)
+
+
 def load_settings() -> Settings:
+    _load_env_file()
     from .passkey import parse_config as _passkey_config
     passkey_origins, passkey_rp_id = _passkey_config(os.environ.get("NEWS_PASSKEY_ORIGIN", ""),
                                                      os.environ.get("NEWS_PASSKEY_RP_ID", ""))
@@ -371,6 +411,7 @@ def load_settings() -> Settings:
     # --- openai_compat ---
     compat_url = _compat_base_url(os.environ.get("NEWS_OPENAI_COMPAT_BASE_URL", ""))
     compat_model = (os.environ.get("NEWS_OPENAI_COMPAT_MODEL") or "").strip()
+    compat_key = (os.environ.get("NEWS_OPENAI_COMPAT_API_KEY") or "").strip()
     if compat_url and not compat_model:
         log.warning("NEWS_OPENAI_COMPAT_MODEL が空のため、OpenAI 互換 API は使いません")
     # インターネット上のサービスなら利用者ごとの API キーが要る、手元のサーバー(Ollama など)なら要らない、を既定にする
@@ -378,12 +419,17 @@ def load_settings() -> Settings:
         compat_key_required = _bool("NEWS_OPENAI_COMPAT_KEY_REQUIRED", True)
     else:
         compat_key_required = bool(compat_url) and not _on_private_host(compat_url)
+    if compat_url and (compat_key or compat_key_required) and compat_url.startswith("http://"):
+        from urllib.parse import urlparse as _urlparse
+        _chost = (_urlparse(compat_url).hostname or "").lower()
+        if _chost not in ("localhost", "127.0.0.1", "::1"):
+            log.warning("OpenAI 互換 API キーが暗号化されない HTTP 接続先(%s)へ送信される設定です。HTTPS の使用を推奨します。", _chost)
     # --- /openai_compat ---
     return Settings(
         data_dir=data_dir,
         db_path=data_dir / "news.db",
         fetch_interval_min=int(os.environ.get("NEWS_FETCH_INTERVAL_MIN", "30")),
-        fetch_concurrency=int(os.environ.get("NEWS_FETCH_CONCURRENCY", "8")),
+        fetch_concurrency=max(1, int(os.environ.get("NEWS_FETCH_CONCURRENCY", "8"))),
         retention_days=int(os.environ.get("NEWS_RETENTION_DAYS", "60")),
         pick_window_hours=int(os.environ.get("NEWS_PICK_WINDOW_HOURS", "72")),
         anthropic_model=os.environ.get("NEWS_AI_MODEL", "claude-opus-5-5"),

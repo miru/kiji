@@ -261,11 +261,13 @@ def test_subscription_label_is_not_written_to_shared_feed_title(db, settings, mo
 
 def test_authenticated_responses_get_cache_control(client, db):
     c = client
-    for path in ("/", f"/a/{c.aid}", "/?view=later", "/settings", "/search?q=x", "/digest", "/vuln", "/muted",
+    for path in ("/", f"/a/{c.aid}", "/?view=later", "/search?q=x", "/digest", "/vuln", "/muted",
                  "/password", "/web-picks/section"):
         r = c.get(path)
         assert r.status_code == 200, path
         assert r.headers["cache-control"] == "private, no-cache", path
+    # 設定・管理画面は no-store
+    assert c.get("/settings").headers["cache-control"] == "no-store"
     # 画面以外(API・エラー・転送)でも、ログインした利用者への応答には付ける
     assert c.get("/api/web-picks/status").headers["cache-control"] == "private, no-cache"
     assert c.get("/a/99999").headers["cache-control"] == "private, no-cache"
@@ -291,7 +293,7 @@ def test_anonymous_responses_are_unchanged(db, settings):
     with TestClient(create_app(settings, db)) as c:
         r = c.get("/login")
         assert r.status_code == 200 and "x-kiji-user" not in r.headers
-        assert "cache-control" not in r.headers
+        assert r.headers["cache-control"] == "no-store"
         assert "cache-control" not in c.get("/healthz").headers
         assert "cache-control" not in c.get("/static/app.js").headers
         assert c.get("/sw.js").headers["cache-control"] == "no-cache"

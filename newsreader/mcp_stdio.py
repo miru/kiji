@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 kiji contributors
+# Licensed under the Apache License, Version 2.0 (see LICENSE).
 """kiji の MCP サーバー(POST /mcp)を、標準入出力の MCP サーバーとして使うための中継。
 
 Claude Desktop の設定ファイル(claude_desktop_config.json)に「ローカルの MCP サーバー」として登録して使う。
