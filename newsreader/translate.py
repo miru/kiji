@@ -399,10 +399,8 @@ def _collect_source_urls(source_html: str, base_url: str | None) -> set[str]:
             for attr in ("data-src", "data-original", "data-lazy-src"):
                 add(el.get(attr))
         elif tag == "source":
-            for part in (el.get("srcset") or "").split(","):
-                tok = part.strip().split()
-                if tok:
-                    add(tok[0])
+            for u, _ in adfilter.parse_srcset(el.get("srcset")):
+                add(u)
     return urls
 
 
@@ -432,14 +430,7 @@ def _restrict_urls(translated_html: str, source_html: str, base_url: str | None)
             if src and src not in allowed:
                 el.drop_tree()
         elif tag == "source":
-            kept = []
-            for part in (el.get("srcset") or "").split(","):
-                part = part.strip()
-                if not part:
-                    continue
-                tok = part.split()
-                if tok and tok[0] in allowed:
-                    kept.append(part)
+            kept = [f"{u} {desc}".strip() for u, desc in adfilter.parse_srcset(el.get("srcset")) if u in allowed]
             if kept:
                 el.set("srcset", ", ".join(kept))
             else:

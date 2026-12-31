@@ -127,11 +127,10 @@ def _is_tracking_img(el) -> bool:
 _SRCSET_DESC_RE = re.compile(r"^(?:\d+w|\d+(?:\.\d+)?x)$", re.I)
 
 
-def _clean_srcset(raw: str, base_url: str | None) -> str:
-    """<source srcset> を検証し、安全な http(s) 絶対 URL の候補だけを残す。"""
-    if not raw or not raw.strip():
-        return ""
-    out: list[str] = []
+def parse_srcset(raw: str | None) -> list[tuple[str, str]]:
+    """srcset を (URL, 幅や倍率の記述) の一覧に分ける。URL の中のカンマ(w_300,h_200 など)では区切らない。"""
+    raw = raw or ""
+    out: list[tuple[str, str]] = []
     i, n = 0, len(raw)
     while i < n:
         while i < n and (raw[i].isspace() or raw[i] == ","):
@@ -160,8 +159,15 @@ def _clean_srcset(raw: str, base_url: str | None) -> str:
             desc = " ".join(raw[dstart:i].split())
             if i < n and raw[i] == ",":
                 i += 1
-        if not url:
-            continue
+        if url:
+            out.append((url, desc))
+    return out
+
+
+def _clean_srcset(raw: str, base_url: str | None) -> str:
+    """<source srcset> を検証し、安全な http(s) 絶対 URL の候補だけを残す。"""
+    out: list[str] = []
+    for url, desc in parse_srcset(raw):
         resolved = urljoin(base_url, url) if base_url else url
         try:
             p = urlparse(resolved)

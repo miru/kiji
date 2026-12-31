@@ -192,6 +192,17 @@ def _own_origins(request: Request, configured: frozenset[str]) -> set[str]:
     return own
 
 
+def is_page_visit(request: Request) -> bool:
+    """利用者がこのサイトの中から(またはアドレスを直接開いて)画面を開いた要求か。GET で状態を変える前に確かめる。
+
+    別のサイトからの移動と、画像の埋め込み・fetch() などのサブリクエストは False。ヘッダーを送らないブラウザは True。
+    Service Worker(static/sw.js)が fetch(event.request) で取り直した画面の移動は、Sec-Fetch-Mode は navigate のまま、
+    Sec-Fetch-Dest が empty になる。記事に埋め込まれた画像や fetch() は mode を navigate にできないので、empty も認めてよい。
+    """
+    site, mode, dest = (request.headers.get(f"sec-fetch-{k}", "").strip().lower() for k in ("site", "mode", "dest"))
+    return site in ("", "same-origin", "none") and mode in ("", "navigate") and dest in ("", "document", "empty")
+
+
 def is_cross_site(request: Request, configured: frozenset[str] = frozenset()) -> bool:
     """状態を変える要求が、別のサイト(このアプリ以外のオリジン)のページから送られたものか。"""
     if request.method in _SAFE_METHODS:
@@ -653,17 +664,16 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         user = current_user(request, allow_pw_change=True)
         check_csrf(request, user, csrf)
         needs_code = twofa.is_enabled(user)
-        # 現在のパスワード(2FA 有効時は認証コードも)で本人確認する
-        error = twofa_web.reauth(db, user, password=current, code=code if needs_code else None)
-        if error == "パスワードが違います。":
-            error = "現在のパスワードが違います。"
-        elif error == "パスワードまたはコードが違います。":
-            error = "現在のパスワードまたはコードが違います。"
+        # 新しいパスワードを先に確かめる(入力の誤りだけで、1 回しか使えないコードを使用済みにしないように。
+        # 現在のパスワードが合っているかどうかは、ここではまだ確かめず、応答にも表れない)
+        error = "新しいパスワードが一致しません。" if new != confirm else auth.validate_new_password(new)
         if error is None:
-            if new != confirm:
-                error = "新しいパスワードが一致しません。"
-            else:
-                error = auth.validate_new_password(new)
+            # 現在のパスワード(2FA 有効時は認証コードも)で本人確認する
+            error = twofa_web.reauth(db, user, password=current, code=code if needs_code else None)
+            if error == "パスワードが違います。":
+                error = "現在のパスワードが違います。"
+            elif error == "パスワードまたはコードが違います。":
+                error = "現在のパスワードまたはコードが違います。"
         if error:
             resp = render(request, "password.html", user, error=error, done=False, needs_code=needs_code)
             resp.headers["Cache-Control"] = "no-store"
@@ -941,12 +951,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         # (画像埋め込みなどのサブリクエストや外部サイト遷移で勝手に課金・検索が発火しないよう確認する)
         web = None
         if show_picks and folder is None and user["web_search"] and websearch.available(mine := own(user)):
-            fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
-            fetch_mode = request.headers.get("sec-fetch-mode", "").strip().lower()
-            fetch_dest = request.headers.get("sec-fetch-dest", "").strip().lower()
-            if (fetch_site in ("", "same-origin", "none")
-                    and fetch_mode in ("", "navigate")
-                    and fetch_dest in ("", "document")):
+            if is_page_visit(request):
                 websearch.maybe_start(db, mine, user)
             web = web_context(user, mine)
         feed_row = db.one("SELECT f.id, COALESCE(NULLIF(s.title,''), f.title) AS title, f.site_url FROM feeds f "
@@ -1105,14 +1110,8 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         art = db.one("SELECT summary_html, full_html, full_status, author FROM articles WHERE id = ?", (article_id,))
         # 「この端末に保存」でまとめて取得するときは既読にしない(開いて読んだわけではないため)。
         # 別のサイトのページからの移動(Sec-Fetch-Site が same-site・cross-site)や、画像埋め込みなどの
-        # サブリクエスト(Sec-Fetch-Mode / Sec-Fetch-Dest が navigate / document 以外)でも既読にしない。
-        fetch_site = request.headers.get("sec-fetch-site", "none").strip().lower()
-        fetch_mode = request.headers.get("sec-fetch-mode", "").strip().lower()
-        fetch_dest = request.headers.get("sec-fetch-dest", "").strip().lower()
-        if (request.headers.get("x-kiji-offline") != "1"
-                and fetch_site in ("same-origin", "none")
-                and fetch_mode in ("", "navigate")
-                and fetch_dest in ("", "document")):
+        # サブリクエストでも既読にしない(is_page_visit)。
+        if request.headers.get("x-kiji-offline") != "1" and is_page_visit(request):
             ts = now_iso()
             # --- read-history --- opened_at: 「最近読んだ」の「開いた記事」に使う(開くたびに更新)
             db.execute(
@@ -1501,7 +1500,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
 
         def run_rescore():
             with rescore_gate.enter(uid, uid) as state:
-                if state != inflight.RUN:
+                if state != inflight.LEAD:
                     return None
                 return recommend.rescore_user(db, uid, mine)
 
@@ -1646,7 +1645,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
 
         def run_refine():
             with profile_gate.enter(uid, uid) as state:
-                if state != inflight.RUN:
+                if state != inflight.LEAD:
                     return "busy"
                 return recommend.ai_refine_profile(db, uid, profile, mine)
 
