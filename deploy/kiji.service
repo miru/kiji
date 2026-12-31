@@ -23,8 +23,10 @@ StateDirectoryMode=0750
 LimitNOFILE=65536
 
 # 保護設定
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true

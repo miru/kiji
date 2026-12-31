@@ -225,11 +225,11 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 1. Python 3.11 以上を探します(`KIJI_PYTHON` があればそれ、なければ `python3.14`〜`python3.11`、`python3` の順。新しい版を先に使う)。3.10 は、依存の Pillow 13 が対応しないので使いません。`venv` と `ensurepip` が使えなければ終了します。
 2. システムユーザー `kiji` が無ければ作ります(ホーム `/var/lib/kiji`、ログインシェルなし)。
 3. `/opt/kiji`(0755)、`/var/lib/kiji`(0750、kiji:kiji)、`/etc/kiji`(0750、root:kiji)を作ります。
-4. コードを入れ替えます: `app.new` に写し、`__pycache__` を除き、設置の記録 `INSTALL_INFO.json` を書き、古い `app.old` を消して、今の `app` を `app.old` に、`app.new` を `app` に移します。`app` は root 所有で、全員が読めるようにします。設置の記録には設置日時(UTC)と、`deploy/` の親が git の作業フォルダで `git` があれば、`HEAD` のコミットと未コミットの変更(追跡していないファイルは除く)の有無を入れます。git は root で他人の作業フォルダを読むため、`-c safe.directory=<シンボリックリンクを解決したパス>`・`-c core.fsmonitor=false`・`--no-optional-locks` を付けて呼び、作業フォルダの索引などを書き換えません。
+4. コードを入れ替えます: `newsreader`・`deploy`・`docs`・`requirements.txt`・`README*.md`・`changelog.md`・`LICENSE`・`NOTICE` を `app.new` に写し、`__pycache__` を除き、設置の記録 `INSTALL_INFO.json` を書き、古い `app.old` を消して、今の `app` を `app.old` に、`app.new` を `app` に移します。`app` は root 所有で、全員が読めるようにします。設置の記録には設置日時(UTC)と、`deploy/` の親が git の作業フォルダで `git` があれば、`HEAD` のコミットと未コミットの変更(追跡していないファイルは除く)の有無を入れます。git は root で他人の作業フォルダを読むため、`-c safe.directory=<シンボリックリンクを解決したパス>`・`-c core.fsmonitor=false`・`--no-optional-locks` を付けて呼び、作業フォルダの索引などを書き換えません。
 5. 仮想環境が無ければ作り、pip を更新して `requirements.txt` を入れます。仮想環境の Python の版(major.minor)が 1. で見つけた Python と違えば、前の仮想環境を `venv.old` に移して作り直します(Python を上げたときに古い版の仮想環境を使い続けないように。前の `venv.old` は消す)。
 6. `/etc/kiji/kiji.env` が無ければ `kiji.env.example` から作ります(既にあれば上書きしません)。`kiji-admin` を `/usr/local/bin` に置きます。
-7. `kiji.env` の `NEWS_HOST`・`NEWS_PORT` を読み、動作確認とプロキシ転送先に使うアドレスを決めます(`0.0.0.0` は `127.0.0.1`、`::` は `[::1]` に置き換え)。
-8. バックアップの置き場所(`kiji.env` の `NEWS_BACKUP_DIR`。未設定なら `<NEWS_DATA_DIR>/backups`、相対パスは `NEWS_DATA_DIR` の下)が無ければ、0700・kiji:kiji で作ります。既定の置き場所は kiji ユーザーが書き込める `/var/lib/kiji` の中なので、root がリンクをたどらないよう `mkdir -m 0700` で作り、所有者は `chown -h` で変えます(`install -d -o kiji` は、確かめてから作るまでのあいだに置かれたシンボリックリンクの先を kiji の所有に変えてしまう)。同じ名前のリンク先の無いシンボリックリンクがあれば、作らずに警告します。既にあるディレクトリの所有者と権限は変えません。
+7. `kiji.env` の `NEWS_HOST`・`NEWS_PORT` を Python の安全なパーサーで読み(シェル実行はしない)、動作確認とプロキシ転送先に使うアドレスを決めます(`0.0.0.0` は `127.0.0.1`、`::` は `[::1]` に置き換え)。
+8. バックアップの置き場所(`kiji.env` の `NEWS_BACKUP_DIR`。未設定なら `<NEWS_DATA_DIR>/backups`、相対パスは `NEWS_DATA_DIR` の下)が無ければ、0700・kiji:kiji で作ります。既定の置き場所は kiji ユーザーが書き込める `/var/lib/kiji` の中なので、途中の親ディレクトリに root 以外が所有するシンボリックリンクが無いことを確かめたうえで、リンクをたどらない `mkdir -m 0700` で作り、所有者は `chown -h` で変えます(`install -d -o kiji` は、確かめてから作るまでのあいだに置かれたシンボリックリンクの先を kiji の所有に変えてしまう)。同じ名前のリンク先の無いシンボリックリンクがあれば、作らずに警告します。既にあるディレクトリの所有者と権限は変えません。
 9. systemd があれば `kiji.service`・`kiji-backup.service`・`kiji-backup.timer` を置き、`kiji` とタイマーを `enable` して、タイマーと `kiji` を `restart` し、`/healthz` が応答するまで最大 30 秒待ちます。応答しなければ終了コード 1 で終えます。応答したら `kiji-admin version` で、動いているサーバがいま設置した版かを表示します(違っていても終了はせず、注意を出します)。
 10. 利用者が 0 人なら、管理者(`KIJI_ADMIN_USER`、既定 `admin`)を仮パスワードで作り、`deploy/profile.txt` を興味プロファイルに設定します。
 11. `tailscale` コマンドがあれば `tailscale serve --bg --https=<ポート> <転送先>` を実行します(転送先は既定ではポート番号だけ)。ポートは `NEWS_TS_SERVE_PORT`、無ければ 443(Tailscale Funnel で 443 番を公開に使うときだけ 8443 などに変えます)。`NEWS_PUBLIC_PORT` を設定しているときは、公開の受け口のアドレスと nginx の設定例の場所を表示します(nginx や Funnel の設定は install.sh では行いません)。
@@ -244,7 +244,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 | 起動コマンド | `/opt/kiji/venv/bin/python -m newsreader serve` |
 | 再起動 | `Restart=on-failure`、`RestartSec=5` |
 | データ | `StateDirectory=kiji`(`/var/lib/kiji`、0750) |
-| 保護 | `NoNewPrivileges`、`PrivateTmp`、`ProtectSystem=strict`、`ProtectHome`、`ProtectKernelTunables`、`ProtectKernelModules`、`ProtectControlGroups`、`RestrictSUIDSGID`、`LockPersonality` |
+| 保護 | `UMask=0077`、`NoNewPrivileges`、`PrivateTmp`、`PrivateDevices`、`ProtectSystem=strict`、`ProtectHome`、`ProtectKernelTunables`、`ProtectKernelModules`、`ProtectControlGroups`、`RestrictSUIDSGID`、`LockPersonality` |
 | 権限 | `CAP_NET_BIND_SERVICE` のみ(1024 未満のポートで待ち受けるため) |
 
 ### 毎日のバックアップ(kiji-backup.service と kiji-backup.timer)
@@ -259,7 +259,7 @@ kiji は、登録した RSS/Atom フィードを定期的に取得し、利用�
 
 ### kiji-admin
 
-`sudo kiji-admin <サブコマンド>` で、`python -m newsreader` を本番の設定・実行ユーザーで動かします。root でなければ終了します。`/etc/kiji/kiji.env` を `set -a` で読み込み、`/opt/kiji/app` に移って `setsid runuser -u kiji -- env ... /opt/kiji/venv/bin/python -m newsreader "$@"` を実行します。`setsid` で新しいセッションにするので、kiji ユーザーのプロセスは root の端末を制御端末として持ちません(持っていると、kiji ユーザーを乗っ取った攻撃者がそのプロセスに入り込み、`ioctl(TIOCSTI)` で root の端末に入力を差し込める)。標準入出力はそのまま渡すので、確認の質問やパイプからの入力は使えます。新しいセッションには端末の Ctrl-C が届かないため、kiji-admin が受けた INT・TERM・HUP を `runuser` に TERM として伝え、終わるまで待ってその終了コードで終えます。`env` で `NEWS_DATA_DIR`(既定 `/var/lib/kiji`)・`NEWS_AI_MODEL`・`NEWS_AI_DAILY_LIMIT`・`NEWS_FETCH_INTERVAL_MIN`・`NEWS_RETENTION_DAYS`・`NEWS_PICK_WINDOW_HOURS` を明示し、`HOME=/var/lib/kiji` にします。ほかの値は環境変数のまま引き継がれます。コマンドの引数は `ps` でほかの利用者にも見えるので、秘密の値(API キー・`NEWS_SECRET_KEY`)は `env` の引数に書きません。`restore`・`import-opml`・`set-profile` に相対パスで渡したファイルを、呼び出したディレクトリから探せるよう、そのディレクトリを `KIJI_CALLER_CWD` で渡します。
+`sudo kiji-admin <サブコマンド>` で、`python -m newsreader` を本番の設定・実行ユーザーで動かします。root でなければ終了します。`/etc/kiji/kiji.env` は root 権限のシェルで `source` せず、API キー等の秘密もコマンドライン引数(`/proc/<pid>/cmdline`)に載せないよう、`/opt/kiji/app` に移って `setsid runuser -u kiji -- env KIJI_ENV_FILE=/etc/kiji/kiji.env KIJI_DEFAULT_DATA_DIR=/var/lib/kiji KIJI_CALLER_CWD=... HOME=/var/lib/kiji /opt/kiji/venv/bin/python -m newsreader "$@"` を実行し、kiji ユーザーで動く `config.py` が `kiji.env` を安全に解析して読み込みます。`setsid` で新しいセッションにするので、kiji ユーザーのプロセスは root の端末を制御端末として持ちません(持っていると、kiji ユーザーを乗っ取った攻撃者がそのプロセスに入り込み、`ioctl(TIOCSTI)` で root の端末に入力を差し込める)。標準入出力はそのまま渡すので、確認の質問やパイプからの入力は使えます。新しいセッションには端末の Ctrl-C が届かないため、kiji-admin が受けた INT・TERM・HUP を `runuser` に TERM として伝え、終わるまで待ってその終了コードで終えます。`restore`・`import-opml`・`set-profile` に相対パスで渡したファイルを、呼び出したディレクトリから探せるよう、そのディレクトリを `KIJI_CALLER_CWD` で渡します。
 
 ## 設定
 
@@ -811,8 +811,8 @@ AI・翻訳サービスの API キーは、利用者がそれぞれ設定の「A
 - そのあと、新しいものから `NEWS_BACKUP_KEEP` 世代を残して古いものを消します(この名前の形のファイルだけが対象)。
 - 毎日の実行は `kiji-backup.timer` が `backup --scheduled` を起動して行います(`NEWS_BACKUP_KEEP=0` なら何もしない)。手動では `sudo kiji-admin backup` です。置き場所の `.lock` で、バックアップと復元が同時に走らないようにします。
 - 結果は `job_log`(`kind = 'backup'`)に記録します。管理画面の「更新処理」に最後のバックアップの日時と大きさを出し、36 時間より古いときと、最後の実行が失敗したときは警告します。
-- 復元(`restore <ファイル>`): ファイル名だけなら置き場所を先に探し、パスなら絶対パス、呼び出したディレクトリからの相対パスの順に探します。kiji ユーザーが読めない場所のファイルは、置き場所にコピーするよう案内して中止します。systemd の `kiji` サービスが動いていれば断ります(先に止める)。確認のうえ(`--yes` で省略)、展開して中身を確かめ、空き容量を確かめてから、今のデータベースを同じディレクトリに `news.db.pre-restore-YYYYMMDD-HHMMSS` として退避し(新しいものから 3 つを残す)、バックアップ API で書き戻します。ほかのプロセスがデータベースを使っていれば失敗します。戻したデータベースのセッションと、2 段階目を待っているログイン(`login_challenges`)はすべて消すので、全員がログインし直します(パスワードはバックアップを取った時点のものに戻ります)。
-- 復元したら、すべてのセッションとログインの確認待ちを消します(全員がログインし直す)。
+- 復元(`restore <ファイル>`): ファイル名だけなら置き場所を先に探し、パスなら絶対パス、呼び出したディレクトリからの相対パスの順に探します。kiji ユーザーが読めない場所のファイルは、置き場所にコピーするよう案内して中止します。systemd の `kiji` サービスが動いていれば断ります(先に止める)。確認のうえ(`--yes` で省略)、展開して中身を確かめ、空き容量を確かめてから、今のデータベースを同じディレクトリに `news.db.pre-restore-YYYYMMDD-HHMMSS` として退避し(新しいものから 3 つを残す)、バックアップ API で書き戻します。ほかのプロセスがデータベースを使っていれば失敗します。戻したデータベースのセッション・2 段階目の確認待ち(`login_challenges`)・パスキー登録の確認待ち(`passkey_challenges`)・OAuth 接続(`oauth_codes`・`oauth_access`・`oauth_grants`)・MCP トークン(`mcp_tokens`)はすべて消すので、再ログインや再発行・再接続が必要です(パスワードはバックアップを取った時点のものに戻ります)。
+- 復元したら、すべてのセッション・ログインの確認待ち・OAuth 接続・MCP トークンを消します(全員がログインし直し、必要に応じて再発行・再接続する)。
 - バックアップはデータベース全体の複製なので、2 段階認証の秘密鍵(`NEWS_SECRET_KEY` が無ければ平文)、リカバリーコードのハッシュ、Discord・Slack の Webhook の URL(平文)も入ります。バックアップのファイルは秘密として扱ってください。
 
 ### フィードの自動発見
@@ -836,7 +836,7 @@ AI・翻訳サービスの API キーは、利用者がそれぞれ設定の「A
   1. 推定(AI なし): 同じサイト(登録ドメインの近似)の http(s) リンクで見出しが 8〜200 文字のものを、祖先のタグと class の並びでまとめ、ナビ・フッター・サイドバー・ランキング・広告などの中のリンクを除き、main・article などの中を重く数えて、3 件以上の集まりを順位付けします。各リンクの祖先が互いに別々である最も上の要素を記事の要素とし、日付は `time` 要素、class に date・time などを含む要素、日付だけの要素、直前の兄弟の順に探して、半数以上で読めるときだけ付けます。
   2. AI(`NEWS_AI_ENABLED` が真で上限内のときだけ): ページの骨格(タグ#id.class・href・datetime・短い文字列。script などを除き、同じ形の兄弟は 3 個まで、30,000 文字まで。文字列の `<`・`>`・`"` は全角にし、id・class は `[\w-]` 以外を除く)と、以前読めた記事 5 件を渡します。AI には XPath の文字列を書かせず、`item`・`link`・`title`・`date` それぞれのステップ(`axis`・`tag`・`id`・`class`(3 個まで)・`position`)の配列を返させ、`pagerule.rule_from_ai()` が検査して組み立てます。effort は medium です。
   - どちらのルールも、適用して見出しが空でない同じサイトの http(s) リンクが重複なく 3 件以上取れたときだけ使います。以前の記事が今のページにも残っているときは、そのどれかを読めることも求めます。
-- 評価(`pagerule.run()`): 解析・推定・評価・骨格の作成は子プロセス(`python -I`、最大 2 個を使い回す)で行い、1 回 20 秒(`EVAL_TIMEOUT`。起動直後は +15 秒)を超えたら SIGKILL で止めます。空いている子を 60 秒(`QUEUE_TIMEOUT`)待っても得られないとき(`PoolBusy`)は、ページのせいではないので、定期取得ではエラーにも取得間隔の延長にもせず、フィードの状態を変えないまま次の周回でやり直します(購読の追加では「混み合っています」と返す)。子との通信の異常(終了した子への書き込みの `BrokenPipeError` など)は `WorkerError` として解析の失敗にし、その子は止めて次の要求で起動し直します。待機中に終了した子は、定期処理(`run_cycle()`)のたびに `pagerule.reap_idle()` で回収します(ゾンビを残さない)。子には `PATH`・`LANG`・`LC_ALL` だけを渡し、メモリは 1GiB(`RLIMIT_AS`)、nice 5 です。結果は許可したクラスだけを復元します。script などを除いた要素が 20,000 を超えるページは評価せず、200 文字を超える class・id は除きます。`//` の区間ごとに評価して入れ子の要素を除くので、時間は文書の大きさにほぼ比例します。
+- 評価(`pagerule.run()`): 解析・推定・評価・骨格の作成は子プロセス(`python -I -B`、最大 2 個を使い回す)で行い、1 回 20 秒(`EVAL_TIMEOUT`。起動直後は +15 秒)を超えたら SIGKILL で止めます。空いている子を 60 秒(`QUEUE_TIMEOUT`)待っても得られないとき(`PoolBusy`)は、ページのせいではないので、定期取得ではエラーにも取得間隔の延長にもせず、フィードの状態を変えないまま次の周回でやり直します(購読の追加では「混み合っています」と返す)。子との通信の異常(終了した子への書き込みの `BrokenPipeError` など)は `WorkerError` として解析の失敗にし、その子は止めて次の要求で起動し直します。待機中に終了した子は、定期処理(`run_cycle()`)のたびに `pagerule.reap_idle()` で回収します(ゾンビを残さない)。子には `PATH`・`LANG`・`LC_ALL` だけを渡し、メモリは 1GiB(`RLIMIT_AS`)、`RLIMIT_FSIZE=0`、`RLIMIT_CORE=0`、nice 5 です。親と子の通信は JSON(pickle 不使用)で行い、フレーム長上限を双方で検査します。script などを除いた要素が 20,000 を超えるページは評価せず、200 文字を超える class・id は除きます。`//` の区間ごとに評価して入れ子の要素を除くので、時間は文書の大きさにほぼ比例します。
 - 定期取得(`pagefeed.fetch_page_feed()`): 通常のフィードと同じクライアント・間隔・失敗時の扱いで取得し(3MB まで、`Accept` は HTML)、ページ 1 件の処理は全体で 150 秒(`FEED_TIMEOUT`)で打ち切ります。打ち切ったときは、処理を続けているスレッドを見捨て(`pagefeed.Guard.abandon()`)、以後そのスレッドからの読み取り方・フィードの状態の書き込みはすべて拒みます(書き込みは `Guard` の鍵の中で行うので、打ち切りの前に始めた書き込みが終わってから見捨てる)。内容がフィードなら通常のフィードに切り替え(`convert_to_feed`)、HTML でなければエラーにします。結果(`pagerule.classify()`)ごとの扱いは次のとおりです。比べる「以前の記事」は、今のルールが前回読めた記事(`page_rules.last_links`)だけです。
   - 正常: 取り込み、`last_links` といつもの件数を更新します。
   - 減少(いつもの 30% 未満)・連続性(以前の記事がページに残っているのに 1 件も読めない): 記事は取り込み、1 回目は様子を見ます。2 回続いたら、推定だけで「今より多く読めて以前の記事を含む」ルールを探して切り替え、無ければ今のルールを使い続けます。連続性だけを理由に別の一覧へ切り替えることはしません。
@@ -1219,7 +1219,7 @@ anthropic SDK の `anthropic.Anthropic()`(キーは環境変数から)を使い�
 
 ### 翻訳 API
 
-呼び出しは `translators.py` の `http_client()`(httpx、タイムアウト 300 秒、接続 15 秒)を使います。HTTP 401・403 は「API キーを確認」、429・456 は「上限か混雑」の説明を付けた `TranslateError` にします。
+呼び出しは `translators.py` の `http_client()`(httpx、タイムアウト 300 秒、接続 15 秒、リダイレクト不追従、応答サイズ上限 16MiB)を使います。HTTP 401・403 は「API キーを確認」、429・456 は「上限か混雑」の説明を付けた `TranslateError` にし、エラー応答のログ出力前に API キーや URL 内の秘密を伏せます。`NEWS_GEMINI_MODEL` は英数字・`.`・`_`・`-` だけを許可します。Google 翻訳を使う場合、見出し訳(`title_ja`)の一覧には翻訳元ラベルを出さないため、Google Cloud の帰属表示要件を確認のうえ運用してください。
 
 | サービス | 窓口 | 認証 | 送り方 | モデル |
 |---|---|---|---|---|

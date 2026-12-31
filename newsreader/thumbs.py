@@ -321,19 +321,21 @@ async def _resolve(db: Database, settings: Settings, row, fetch) -> bytes | None
         key = key_for(url)
         data = await asyncio.to_thread(_read, settings, key)
         if data is None:
-            try:
-                async with _sem("fetch", FETCH_CONCURRENCY):
-                    raw, _ = await fetch(url, MAX_IMAGE_BYTES, page=False)
-            except Retry:
-                retry = True
-                return None
-            except Unavailable:
-                return None
-            try:
-                data = await shrink(raw)
-            except Retry:
-                retry = True
-                return None
+            # 取得から縮小完了までの同時実行数に上限を設け、未縮小の大きな画像バッファがメモリに溜まらないようにする
+            async with _sem("total", FETCH_CONCURRENCY + SHRINK_CONCURRENCY):
+                try:
+                    async with _sem("fetch", FETCH_CONCURRENCY):
+                        raw, _ = await fetch(url, MAX_IMAGE_BYTES, page=False)
+                except Retry:
+                    retry = True
+                    return None
+                except Unavailable:
+                    return None
+                try:
+                    data = await shrink(raw)
+                except Retry:
+                    retry = True
+                    return None
             if data is None:
                 return None
             try:

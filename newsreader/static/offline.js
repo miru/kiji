@@ -126,9 +126,20 @@
     )
     .catch((err) => console.error(err));
 
+  function stripCsrf(html) {
+    return html
+      .replace(/<meta\s+name="csrf-token"[^>]*>/gi, "")
+      .replace(/(<input\b[^>]*\bname="csrf"[^>]*\bvalue=")[^"]*(")/gi, "$1$2");
+  }
+
   async function stamp(res) {
     const headers = new Headers(res.headers);
     headers.set("X-Kiji-Saved-At", new Date().toISOString());
+    const ctype = (headers.get("Content-Type") || "").toLowerCase();
+    if (ctype.includes("text/html")) {
+      headers.delete("Content-Length");
+      return new Response(stripCsrf(await res.text()), { status: res.status, statusText: res.statusText, headers });
+    }
     return new Response(await res.blob(), { status: res.status, statusText: res.statusText, headers });
   }
 
@@ -220,6 +231,7 @@
   const tools = document.querySelector(".offline-tools");
   if (!tools) return;
   const btn = tools.querySelector(".js-offline-save");
+  const clearBtn = tools.querySelector(".js-offline-clear");
   const status = tools.querySelector(".js-offline-status");
   const setStatus = (t) => (status.textContent = t);
 
@@ -233,13 +245,38 @@
     setStatus(t);
     btn.hidden = rest === 0;
     btn.textContent = rest ? `この端末に保存(${rest} 件)` : "この端末に保存";
+    if (clearBtn) clearBtn.hidden = saved === 0;
     tools.hidden = list.items.length === 0 && saved === 0;
   };
+
+  if (clearBtn) {
+    clearBtn.addEventListener("click", async () => {
+      clearBtn.disabled = true;
+      try {
+        await caches.delete(PAGES_CACHE);
+        setStatus("この端末に保存した記事を削除しました。");
+        clearBtn.hidden = true;
+        if (!isOffline()) {
+          const list = await laterList();
+          await showCounts(list);
+        }
+      } catch (err) {
+        console.error(err);
+        setStatus("保存した記事を削除できませんでした。");
+      } finally {
+        clearBtn.disabled = false;
+      }
+    });
+  }
 
   if (isOffline()) {
     tools.hidden = false;
     btn.hidden = true;
-    savedIds().then((ids) => setStatus(`オフライン表示中です。この端末に保存した ${ids ? ids.size : 0} 件の記事を読めます。`));
+    savedIds().then((ids) => {
+      const n = ids ? ids.size : 0;
+      if (clearBtn) clearBtn.hidden = n === 0;
+      setStatus(`オフライン表示中です。この端末に保存した ${n} 件の記事を読めます。`);
+    });
     return;
   }
 

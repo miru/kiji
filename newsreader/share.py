@@ -176,13 +176,20 @@ def add_destination(db: Database, user_id: int, name: str, kind: str, url: str) 
     if len(name) > MAX_NAME:
         raise ValueError(f"名前は {MAX_NAME} 文字までです。")
     clean = validate_webhook(kind, url)
-    n = db.one("SELECT COUNT(*) AS n FROM share_destinations WHERE user_id = ?", (user_id,))["n"]
-    if n >= MAX_DESTINATIONS:
-        raise ValueError(f"共有先は {MAX_DESTINATIONS} 件まで登録できます。")
-    if db.one("SELECT 1 FROM share_destinations WHERE user_id = ? AND webhook_url = ?", (user_id, clean)):
-        raise ValueError("この Webhook はすでに登録されています。")
-    return db.execute("INSERT INTO share_destinations(user_id, name, kind, webhook_url, created_at) VALUES (?,?,?,?,?)",
-                      (user_id, name, kind, clean, now_iso()))
+    with db.connect() as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        n = conn.execute("SELECT COUNT(*) AS n FROM share_destinations WHERE user_id = ?", (user_id,)).fetchone()["n"]
+        if n >= MAX_DESTINATIONS:
+            raise ValueError(f"共有先は {MAX_DESTINATIONS} 件まで登録できます。")
+        if conn.execute("SELECT 1 FROM share_destinations WHERE user_id = ? AND webhook_url = ?",
+                        (user_id, clean)).fetchone():
+            raise ValueError("この Webhook はすでに登録されています。")
+        cur = conn.execute(
+            "INSERT INTO share_destinations(user_id, name, kind, webhook_url, created_at) VALUES (?,?,?,?,?)",
+            (user_id, name, kind, clean, now_iso()),
+        )
+        return cur.lastrowid
 
 
 def delete_destination(db: Database, user_id: int, dest_id: int) -> bool:
@@ -294,13 +301,20 @@ async def send(db: Database, settings, user_id: int, dest_id: int, article_id: i
     limit = HOURLY_LIMIT
     if limit <= 0:
         return {"ok": False, "message": "Discord・Slack への共有は無効になっています。", "status": 403}
-    purge_log(db)
-    if sent_last_hour(db, user_id) >= limit:
-        return {"ok": False, "message": f"共有は 1 時間に {limit} 回までです。しばらく待ってから送ってください。",
-                "status": 429}
-    # 送る前に記録しておく(失敗も数える。同時に押しても上限を超えないように)
-    db.execute("INSERT INTO share_log(user_id, destination_id, article_id, at) VALUES (?,?,?,?)",
-               (user_id, dest_id, article_id, now_iso()))
+    # 確認と記録を 1 つの書き込みトランザクションで行い、同時送信で上限を超えないようにする
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=LOG_KEEP_DAYS)).replace(microsecond=0).isoformat()
+    since = (datetime.now(timezone.utc) - timedelta(hours=1)).replace(microsecond=0).isoformat()
+    with db.connect() as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM share_log WHERE at < ?", (cutoff,))
+        n = conn.execute("SELECT COUNT(*) AS n FROM share_log WHERE user_id = ? AND at >= ?",
+                         (user_id, since)).fetchone()["n"]
+        if n >= limit:
+            return {"ok": False, "message": f"共有は 1 時間に {limit} 回までです。しばらく待ってから送ってください。",
+                    "status": 429}
+        conn.execute("INSERT INTO share_log(user_id, destination_id, article_id, at) VALUES (?,?,?,?)",
+                     (user_id, dest_id, article_id, now_iso()))
     payload = build_payload(row["kind"], title, url, comment)
     # 送り先のホストは Discord・Slack に限っているが、名前解決の結果が内部アドレスなら止める
     allow_private = bool(getattr(settings, "allow_private_fetch", False))

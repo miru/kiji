@@ -56,8 +56,10 @@ def _error(message: str, status: int = 400) -> JSONResponse:
 
 
 def register(app: FastAPI, *, db, settings, current_user, check_csrf, require_admin, render,
-             cookie_path: str, session_cookie: str, safe_next, cookie_prefix: str = ""):
-    login_cookie = cookie_prefix + passkey.LOGIN_COOKIE  # HTTPS では __Host- を付ける(app.py の cookie_prefix)
+             cookie_path: str, session_cookie: str, safe_next, cookie_prefix: str = "",
+             login_throttle: auth.LoginThrottle | None = None):
+    login_cookie = cookie_prefix + passkey.LOGIN_COOKIE  # HTTPS では __Host- / __Secure- を付ける(app.py の cookie_prefix)
+    throttle = login_throttle or auth.LoginThrottle()
 
     def clear_login_cookie(resp):
         resp.delete_cookie(login_cookie, path=cookie_path, secure=settings.cookie_secure, httponly=True,
@@ -80,6 +82,11 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, require_ad
         return resp
 
     def finish_login(request: Request, credential) -> JSONResponse:
+        client = request.client.host if request.client else None
+        if not throttle.begin(client):
+            resp = _error("ログインの試行が多すぎます。しばらく待ってから再度お試しください。", 429)
+            resp.headers["Retry-After"] = str(throttle.retry_after(client))
+            return clear_login_cookie(resp)
         token = request.cookies.get(login_cookie)
         if not isinstance(credential, dict):
             return clear_login_cookie(_error(passkey.LOGIN_FAILED_MSG))
@@ -87,6 +94,7 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, require_ad
             user, next_url = passkey.finish_login(db, settings, token, credential)
         except passkey.PasskeyError as e:
             return clear_login_cookie(_error(str(e)))
+        throttle.succeeded(client)
         # パスキーは認証器での本人確認(生体認証・PIN)を必須にしているので、2 段階認証の 2 段階目は求めない。
         # パスワードの失敗の回数・ロックは消さない(パスワードの総当たりへの備えはそのまま残す)
         auth.take_failure_notice(db, user["id"])
@@ -183,11 +191,17 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, require_ad
             return back(user, error=err)
         if not passkey.delete(db, user["id"], passkey_id):
             return back(user, error="そのパスキーは見つかりませんでした。")
-        # なくした端末のパスキーを消すときのために、その端末で作られたかもしれないログイン状態も解除する
-        # (今の端末だけ残す。パスワードの変更と同じ扱い)
-        auth.delete_other_sessions(db, user["id"], request.cookies.get(session_cookie))
-        return back(user, msg="パスキーを削除し、この端末以外のログイン状態を解除しました。パスワード管理アプリや端末に"
-                              "残っているパスキーは、そちらでも削除してください(残っていてもログインには使えません)。")
+        # なくした端末のパスキーを消すときのために、既存セッションをすべて失効させ、今の端末には新しいセッションを発行する
+        new_token, new_csrf = auth.rotate_session(db, user["id"], settings.session_days, keep_csrf=user["csrf"])
+        resp = RedirectResponse(
+            auth.flash_url(new_csrf, "/settings/passkeys",
+                           msg="パスキーを削除し、この端末以外のログイン状態を解除しました。パスワード管理アプリや端末に"
+                               "残っているパスキーは、そちらでも削除してください(残っていてもログインには使えません)。"),
+            status_code=303,
+        )
+        resp.set_cookie(session_cookie, new_token, max_age=settings.session_days * 86400, httponly=True,
+                        secure=settings.cookie_secure, samesite="lax", path=cookie_path)
+        return resp
 
     # --- 管理者による削除 ---------------------------------------------------------
 

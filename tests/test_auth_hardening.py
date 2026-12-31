@@ -184,7 +184,7 @@ def test_parallel_settings_guesses_are_capped(settings, db, clock, monkeypatch):
         t = TestClient(app)
         t.cookies.set("kiji_session", session)
         for _ in range(2):
-            t.post("/settings/2fa/recovery", data={"code": "zzzz-zzzz-zzzz", "csrf": csrf}, follow_redirects=False)
+            t.post("/settings/2fa/recovery", data={"password": PW, "code": "zzzz-zzzz-zzzz", "csrf": csrf}, follow_redirects=False)
 
     _run_parallel([guess] * THREADS)
     assert counter.calls <= auth.MAX_FAILURES
@@ -436,8 +436,8 @@ def test_pending_without_binding_cannot_be_enabled_from_web(app_client, db, cloc
 
 # --- D5: パスワード変更 ----------------------------------------------------------------
 
-def _pw_change(c, csrf, current, new="another-pass-22"):
-    return c.post("/password", data={"current": current, "new": new, "confirm": new, "csrf": csrf},
+def _pw_change(c, csrf, current, new="another-pass-22", code=""):
+    return c.post("/password", data={"current": current, "code": code, "new": new, "confirm": new, "csrf": csrf},
                   follow_redirects=False)
 
 
@@ -469,7 +469,8 @@ def test_password_change_cancels_pending_challenges(settings, db, clock):
     attacker = TestClient(create_app(settings, db))
     _password_login(attacker)  # 古いパスワードで 2 段階目まで進んだ
     ch_csrf = _challenge_csrf(attacker)
-    assert _pw_change(c, csrf, PW).status_code == 303
+    clock.advance()
+    assert _pw_change(c, csrf, PW, code=twofa.totp(secret)).status_code == 303
     assert db.one("SELECT COUNT(*) AS n FROM login_challenges WHERE user_id = ?", (uid,))["n"] == 0
     clock.advance()
     r = attacker.post("/login/2fa", data={"code": twofa.totp(secret), "csrf": ch_csrf}, follow_redirects=False)

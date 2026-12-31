@@ -23,9 +23,9 @@ pagefeed からは run() で別プロセス(serve())に評価させ、時間の�
 from __future__ import annotations
 
 import atexit
-import io
+import base64
+import json
 import os
-import pickle
 import queue
 import re
 import select
@@ -1182,11 +1182,63 @@ def _read_n(stream, n: int) -> bytes:
     return buf
 
 
+def _encode_value(obj):
+    if isinstance(obj, bytes):
+        return {"__t": "bytes", "v": base64.b64encode(obj).decode("ascii")}
+    if isinstance(obj, datetime):
+        return {"__t": "dt", "v": obj.isoformat()}
+    if isinstance(obj, Item):
+        return {"__t": "Item", "link": obj.link, "title": obj.title,
+                "date": _encode_value(obj.date), "text": obj.text}
+    if isinstance(obj, Extraction):
+        return {"__t": "Extraction", "items": [_encode_value(i) for i in obj.items],
+                "nodes": obj.nodes, "empty_titles": obj.empty_titles, "error": obj.error}
+    if isinstance(obj, Analysis):
+        return {"__t": "Analysis", "error": obj.error, "title": obj.title, "base": obj.base,
+                "results": [[r, _encode_value(ex)] for r, ex in obj.results],
+                "candidates": [[r, _encode_value(ex)] for r, ex in obj.candidates],
+                "outline": obj.outline, "relevant": list(obj.relevant)}
+    if isinstance(obj, (set, frozenset, tuple)):
+        return [_encode_value(x) for x in obj]
+    if isinstance(obj, list):
+        return [_encode_value(x) for x in obj]
+    if isinstance(obj, dict):
+        return {str(k): _encode_value(v) for k, v in obj.items()}
+    return obj
+
+
+def _decode_value(obj):
+    if isinstance(obj, list):
+        return [_decode_value(x) for x in obj]
+    if isinstance(obj, dict):
+        t = obj.get("__t")
+        if t == "bytes":
+            return base64.b64decode(obj["v"].encode("ascii"))
+        if t == "dt":
+            return datetime.fromisoformat(obj["v"])
+        if t == "Item":
+            return Item(obj["link"], obj["title"], _decode_value(obj["date"]), obj["text"])
+        if t == "Extraction":
+            return Extraction([_decode_value(i) for i in obj["items"]],
+                              obj["nodes"], obj["empty_titles"], obj["error"])
+        if t == "Analysis":
+            return Analysis(
+                error=obj["error"], title=obj["title"], base=obj["base"],
+                results=[(r, _decode_value(ex)) for r, ex in obj["results"]],
+                candidates=[(r, _decode_value(ex)) for r, ex in obj["candidates"]],
+                outline=obj["outline"], relevant=list(obj["relevant"]),
+            )
+        return {k: _decode_value(v) for k, v in obj.items()}
+    return obj
+
+
 def serve() -> None:  # pragma: no cover - 子プロセスで動く(試験は run() 経由)
     """子プロセスの本体。標準入力が閉じたら終わる。"""
     try:
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (WORKER_MEMORY, WORKER_MEMORY))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     except (ImportError, ValueError, OSError):
         pass
     try:
@@ -1199,33 +1251,25 @@ def serve() -> None:  # pragma: no cover - 子プロセスで動く(試験は ru
         hdr = _read_n(stdin, 4)
         if not hdr:
             return
-        data = _read_n(stdin, struct.unpack(">I", hdr)[0])
+        size = struct.unpack(">I", hdr)[0]
+        if size > _MAX_FRAME:
+            return
+        data = _read_n(stdin, size)
         if not data:
             return
         try:
-            name, args, kwargs = pickle.loads(data)
-            res = (True, _DISPATCH[name](*args, **kwargs))
+            req = _decode_value(json.loads(data.decode("utf-8")))
+            name, args, kwargs = req["name"], req["args"], req["kwargs"]
+            if name not in _DISPATCH:
+                raise WorkerError(f"unknown: {name}")
+            res = {"ok": True, "value": _encode_value(_DISPATCH[name](*args, **kwargs))}
         except MemoryError:
-            res = (False, "MemoryError")
+            res = {"ok": False, "value": "MemoryError"}
         except Exception as e:
-            res = (False, f"{type(e).__name__}: {e}"[:300])
-        out = pickle.dumps(res, protocol=4)
+            res = {"ok": False, "value": f"{type(e).__name__}: {e}"[:300]}
+        out = json.dumps(res, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         stdout.write(struct.pack(">I", len(out)) + out)
         stdout.flush()
-
-
-_ALLOWED_CLASSES = {
-    ("newsreader.pagerule", "Analysis"), ("newsreader.pagerule", "Extraction"), ("newsreader.pagerule", "Item"),
-    ("datetime", "datetime"), ("datetime", "timezone"), ("datetime", "timedelta"),
-    ("builtins", "set"), ("builtins", "frozenset"),
-}
-
-
-class _Unpickler(pickle.Unpickler):
-    def find_class(self, module, name):
-        if (module, name) not in _ALLOWED_CLASSES:
-            raise pickle.UnpicklingError(f"{module}.{name} は受け付けません")
-        return super().find_class(module, name)
 
 
 def _write_all(fd: int, data: bytes, deadline: float) -> None:
@@ -1274,7 +1318,7 @@ class _Worker:
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
         try:
-            self.proc = subprocess.Popen([sys.executable, "-I", "-c", _BOOT, root], stdin=subprocess.PIPE,
+            self.proc = subprocess.Popen([sys.executable, "-I", "-B", "-c", _BOOT, root], stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, env=env, close_fds=True)
         except OSError as e:
             raise WorkerError(f"評価用のプロセスを起動できません: {type(e).__name__}") from None
@@ -1383,11 +1427,17 @@ def run(name: str, *args, timeout: float | None = None, **kwargs):
     except queue.Empty:
         raise PoolBusy("busy") from None
     try:
-        data = w.call(pickle.dumps((name, args, kwargs), protocol=4), timeout)
+        payload = json.dumps(
+            {"name": name, "args": _encode_value(list(args)), "kwargs": _encode_value(kwargs)},
+            ensure_ascii=False, separators=(",", ":"),
+        ).encode("utf-8")
+        data = w.call(payload, timeout)
     finally:
         pool.put(w)
     try:
-        ok, value = _Unpickler(io.BytesIO(data)).load()
+        res = json.loads(data.decode("utf-8"))
+        ok = bool(res["ok"])
+        value = _decode_value(res["value"])
     except Exception as e:
         raise WorkerError(f"評価の結果を読めません: {type(e).__name__}") from None
     if not ok:

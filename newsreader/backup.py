@@ -100,9 +100,20 @@ def _group_has_others(gid: int, uid: int) -> bool:
         return True
 
 
+def _check_stat_safe(p: Path, st: os.stat_result, uid: int, *, allow_sticky: bool) -> str | None:
+    if st.st_uid not in (uid, 0):
+        return f"{p} の所有者が kiji ユーザーでも root でもありません"
+    others = bool(st.st_mode & stat.S_IWOTH)
+    group = bool(st.st_mode & stat.S_IWGRP) and _group_has_others(st.st_gid, uid)
+    if (others or group) and not (allow_sticky and st.st_mode & stat.S_ISVTX):
+        who = "ほかのユーザー" if others else "グループのほかの利用者"
+        return f"{p} に{who}が書き込めます"
+    return None
+
+
 def unsafe_dir_reason(path: Path) -> str | None:
-    """path(実体のパス)とその上のディレクトリを、自分(kiji ユーザー)と root のほかに書き換えられる利用者がいれば、
-    その理由を返す。いなければ None。
+    """path(未解決の経路と実体のパスの両方)とその上のディレクトリを、自分(kiji ユーザー)と root のほかに
+    書き換えられる利用者がいれば、その理由を返す。いなければ None。
 
     - 所有者は自分か root であること(ほかの所有者は中身を自由に差し替えられる)。
     - ほかの人(others)が書き込めないこと。グループが書き込めるときは、そのグループに自分と root のほかの利用者が
@@ -110,21 +121,40 @@ def unsafe_dir_reason(path: Path) -> str | None:
     - ただし上のディレクトリは、スティッキービット(/tmp など)があれば書き込めてもよい(ほかの利用者は、自分の作った
       ディレクトリを消したり名前を変えたりできない)。置き場所そのものは、スティッキービットがあってもだめ
       (先に作業用の名前のリンクを置かれると、SQLite がそのリンクをたどってジャーナルを書く)。
+    - 未解決の経路上にシンボリックリンクがある場合、そのリンク自身が他人から差し替えられないことも確かめる。
     """
     uid = os.geteuid()
+    # 1. 未解決の経路上のシンボリックリンクと親ディレクトリを確かめる
+    abs_path = Path(os.path.abspath(path))
+    for p in reversed((abs_path, *abs_path.parents)):
+        try:
+            lst = os.lstat(p)
+        except OSError as e:
+            return f"{p} を確かめられません: {e}"
+        if stat.S_ISLNK(lst.st_mode):
+            if lst.st_uid not in (uid, 0):
+                return f"{p} のシンボリックリンクの所有者が kiji ユーザーでも root でもありません"
+            # シンボリックリンクが置かれた親ディレクトリが他人から書き込み可能なら、リンクを差し替えられ得る
+            if p.parent != p:
+                try:
+                    pst = os.stat(p.parent)
+                except OSError as e:
+                    return f"{p.parent} を確かめられません: {e}"
+                if err := _check_stat_safe(p.parent, pst, uid, allow_sticky=False):
+                    return err
+        else:
+            if err := _check_stat_safe(p, lst, uid, allow_sticky=(p != abs_path)):
+                return err
+
+    # 2. 実体のパスとその上のディレクトリを確かめる
     real = Path(os.path.realpath(path))
     for p in (real, *real.parents):
         try:
             st = os.stat(p)
         except OSError as e:
             return f"{p} を確かめられません: {e}"
-        if st.st_uid not in (uid, 0):
-            return f"{p} の所有者が kiji ユーザーでも root でもありません"
-        others = bool(st.st_mode & stat.S_IWOTH)
-        group = bool(st.st_mode & stat.S_IWGRP) and _group_has_others(st.st_gid, uid)
-        if (others or group) and not (p != real and st.st_mode & stat.S_ISVTX):
-            who = "ほかのユーザー" if others else "グループのほかの利用者"
-            return f"{p} に{who}が書き込めます"
+        if err := _check_stat_safe(p, st, uid, allow_sticky=(p != real)):
+            return err
     return None
 
 
@@ -147,17 +177,40 @@ def _touch_new(path: Path) -> None:
     os.close(_create_new(path))
 
 
+def _check_existing_ancestors_safe(path: Path) -> None:
+    """作成前のディレクトリについて、すでに存在する最も近い親ディレクトリとその祖先が安全か確かめる。"""
+    uid = os.geteuid()
+    cur = Path(os.path.abspath(path))
+    while not cur.exists() and not cur.is_symlink() and cur.parent != cur:
+        cur = cur.parent
+    if cur.is_symlink():
+        raise BackupError(f"バックアップの置き場所 {path} の途中にシンボリックリンク {cur} があるため使いません。")
+    real = Path(os.path.realpath(cur))
+    for p in (real, *real.parents):
+        try:
+            st = os.stat(p)
+        except OSError as e:
+            raise BackupError(f"バックアップの置き場所 {path} の親ディレクトリ {p} を確かめられません: {e}") from e
+        if err := _check_stat_safe(p, st, uid, allow_sticky=True):
+            raise BackupError(f"バックアップの置き場所 {path} は安全ではないため使いません({err})。")
+
+
 def _ensure_dir(path: Path) -> None:
     """置き場所が無ければ作る。既にあるディレクトリの所有者・権限は変えない。"""
+    if path.is_symlink():
+        return
     try:
         if path.is_dir():
             return
     except OSError:
         pass  # 確かめられないときは作ってみて、失敗したら理由を伝える
+    _check_existing_ancestors_safe(path)
     try:
         path.mkdir(parents=True, exist_ok=True, mode=0o700)
-        # 作ったときだけ、kiji ユーザーだけが読み書きできるようにする(umask の影響を受けないよう明示する)
-        os.chmod(path, 0o700)
+        # 新しく作ったディレクトリだけ、リンクをたどらず権限を 0700 に揃える
+        lst = os.lstat(path)
+        if stat.S_ISDIR(lst.st_mode) and not stat.S_ISLNK(lst.st_mode):
+            os.chmod(path, 0o700)
     except OSError as e:
         raise BackupError(f"バックアップの置き場所 {path} を作れません(kiji ユーザーの権限を確認してください): {e}") from e
 
@@ -167,8 +220,9 @@ def _lock(directory: Path):
     """タイマーと手動の実行、復元が同時に走らないようにする。"""
     _ensure_dir(directory)
     check_dir_safe(directory)
+    real_dir = Path(os.path.realpath(directory))
     try:
-        fd = os.open(directory / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
+        fd = os.open(real_dir / ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0), 0o600)
     except OSError as e:
         raise BackupError(f"バックアップの置き場所 {directory} に書き込めません"
                           f"(kiji ユーザーが書き込めるか確認してください): {e}") from e
@@ -563,23 +617,24 @@ def restore(settings: Settings, source: Path) -> RestoreResult:
 
 
 def _clear_sessions(path: Path) -> int:
-    """戻す内容(作業用の複製)からログイン状態(セッション)と、2 段階目を待っているログイン(login_challenges)を
-    すべて消す。消したセッションの数を返す。"""
+    """戻す内容(作業用の複製)からログイン状態(セッション)・確認待ち・OAuth 接続・MCP トークンを
+    すべて消す(バックアップ後に失効・取り消し済みの資格情報が復活しないように)。消したセッションの数を返す。"""
     try:
         conn = sqlite3.connect(str(path))
         try:
+            targets = (
+                "sessions", "login_challenges", "passkey_challenges",
+                "oauth_codes", "oauth_access", "oauth_grants", "mcp_tokens",
+            )
+            placeholders = ", ".join("?" * len(targets))
             tables = {r[0] for r in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table' "
-                "AND name IN ('sessions', 'login_challenges', 'passkey_challenges')")}
+                f"SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ({placeholders})", targets)}
             if not tables:
                 return 0
             n = conn.execute("DELETE FROM sessions").rowcount if "sessions" in tables else 0
-            if "login_challenges" in tables:
-                # バックアップの時点で 2 段階目を待っていたログインを、復元後に続けられないようにする
-                conn.execute("DELETE FROM login_challenges")
-            if "passkey_challenges" in tables:
-                # --- passkey --- バックアップの時点で始めていたパスキーの登録も続けられないようにする
-                conn.execute("DELETE FROM passkey_challenges")
+            for tbl in ("login_challenges", "passkey_challenges", "oauth_codes", "oauth_access", "oauth_grants", "mcp_tokens"):
+                if tbl in tables:
+                    conn.execute(f"DELETE FROM {tbl}")
             conn.commit()
             # 書き戻すときに読み取り専用で開けるよう、通常のジャーナルにしておく
             conn.execute("PRAGMA journal_mode = DELETE")

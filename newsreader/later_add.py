@@ -189,11 +189,21 @@ def rate_limited(db: Database, user_id: int) -> bool:
     return n >= RATE_PER_HOUR
 
 
-def _record_attempt(db: Database, user_id: int) -> None:
-    day_ago = (datetime.now(timezone.utc) - timedelta(days=1)).replace(microsecond=0).isoformat()
+def _reserve_attempt(db: Database, user_id: int) -> bool:
+    """回数上限の確認と記録を 1 つの書き込みトランザクションで行い、同時追加で上限を超えないようにする。"""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    hour_ago = (now - timedelta(hours=1)).isoformat()
+    day_ago = (now - timedelta(days=1)).isoformat()
     with db.connect() as conn:
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
         conn.execute("DELETE FROM later_add_log WHERE at < ?", (day_ago,))
-        conn.execute("INSERT INTO later_add_log(user_id, at) VALUES (?,?)", (user_id, now_iso()))
+        n = conn.execute("SELECT COUNT(*) AS n FROM later_add_log WHERE user_id = ? AND at >= ?",
+                         (user_id, hour_ago)).fetchone()["n"]
+        if n >= RATE_PER_HOUR:
+            return False
+        conn.execute("INSERT INTO later_add_log(user_id, at) VALUES (?,?)", (user_id, now.isoformat()))
+        return True
 
 
 # --- ページの取得 ---------------------------------------------------------------
@@ -235,7 +245,9 @@ async def fetch_page(url: str, settings: Settings) -> Page:
     if isinstance(got, Page):
         return got
     body, final_url, status = got
-    return await asyncio.to_thread(_parse, body, final_url, status)
+    from . import extract
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(extract._extract_pool, _parse, body, final_url, status)
 
 
 async def _download(url: str, settings: Settings) -> Page | tuple[bytes, str, int]:
@@ -382,10 +394,9 @@ async def add(db: Database, settings: Settings, user_id: int, url: str) -> Resul
         already = in_later(db, user_id, aid)
         _star(db, user_id, aid, external=own)
         return Result(True, aid, "すでにあとで読むに入っています。" if already else "あとで読むに追加しました。")
-    if rate_limited(db, user_id):
+    if not _reserve_attempt(db, user_id):
         return Result(False, message=f"追加できるのは 1 時間に {RATE_PER_HOUR} 件までです。しばらくしてからお試しください。",
                       status=429)
-    _record_attempt(db, user_id)
     try:
         page = await fetch_page(url, settings)
     except Blocked as e:

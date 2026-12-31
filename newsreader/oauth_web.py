@@ -15,7 +15,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
-from . import oauth, twofa
+from . import auth, oauth, public, twofa
 from .twofa_web import reauth
 
 log = logging.getLogger(__name__)
@@ -180,6 +180,8 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, render, fl
 
     # --- トークンエンドポイント ---------------------------------------------------------
 
+    token_throttle = auth.LoginThrottle()
+
     def token_error(e: oauth.OAuthError) -> JSONResponse:
         headers = dict(NO_STORE)
         if e.status == 401:
@@ -190,6 +192,13 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, render, fl
     async def token(request: Request):
         if not oauth.enabled(settings):
             return token_error(oauth.OAuthError("invalid_request", "OAuth is not enabled on this server.", 404))
+        client = public.client_ip(request)
+        if client is not None and not token_throttle.begin(client):
+            wait = token_throttle.retry_after(client)
+            return JSONResponse(
+                {"error": "temporarily_unavailable", "error_description": "Too many failed token requests. Try again later."},
+                status_code=429, headers={**NO_STORE, "Retry-After": str(wait)},
+            )
         ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if ctype != "application/x-www-form-urlencoded":
             return token_error(oauth.OAuthError("invalid_request",
@@ -227,6 +236,8 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, render, fl
                 raise oauth.OAuthError("unsupported_grant_type", "Use authorization_code or refresh_token.")
         except oauth.OAuthError as e:
             return token_error(e)
+        if client is not None:
+            token_throttle.succeeded(client)
         return JSONResponse(result, headers=NO_STORE)
 
     # --- 設定画面での取り消し -----------------------------------------------------------

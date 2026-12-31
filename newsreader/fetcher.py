@@ -6,6 +6,8 @@ import calendar
 import hashlib
 import io
 import logging
+import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlparse
@@ -26,6 +28,7 @@ MAX_FEED_BYTES = 10 * 1024 * 1024
 # フィード 1 件の取得(接続から本文を読み終えるまで)にかける時間の上限(秒)。httpx のタイムアウトは
 # 1 回の読み取りごとなので、少しずつ送ってくる相手に待たされ続けないよう、全体の時間も区切る
 FEED_TIMEOUT = 60.0
+PARSE_TIMEOUT = 15.0
 MAX_FEED_TITLE = 200
 DEAD_AFTER_ERRORS = 10
 MAX_BACKOFF = timedelta(hours=24)
@@ -33,6 +36,21 @@ MAX_BACKOFF = timedelta(hours=24)
 PURGE_BATCH = 500
 # 消した記事の記録(purged_entries)を、フィードに載らなくなってから残しておく日数
 PURGED_KEEP_DAYS = 30
+
+# フィード解析専用のスレッドプール(遅い XML 解析で既定プールを枯渇させない)
+_parse_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kiji-parse")
+
+# XML の ENTITY 宣言(Billion Laughs / XXE 対策。UTF-8 / ASCII と UTF-16LE / BE に対応)
+_ENTITY_UTF8_RE = re.compile(rb"<!\s*ENTITY\b", re.I)
+_ENTITY_UTF16LE_RE = re.compile(rb"<\x00!\x00(?:\s\x00)*[Ee]\x00[Nn]\x00[Tt]\x00[Ii]\x00[Tt]\x00[Yy]\x00")
+_ENTITY_UTF16BE_RE = re.compile(rb"\x00<\x00!(?:\x00\s)*\x00[Ee]\x00[Nn]\x00[Tt]\x00[Ii]\x00[Tt]\x00[Yy]")
+
+
+def has_xml_entity(data: bytes) -> bool:
+    """XML の <!ENTITY 宣言を含むか(UTF-8/ASCII および UTF-16LE/BE を検査)。"""
+    if not data:
+        return False
+    return bool(_ENTITY_UTF8_RE.search(data) or _ENTITY_UTF16LE_RE.search(data) or _ENTITY_UTF16BE_RE.search(data))
 
 
 @dataclass
@@ -331,7 +349,7 @@ async def fetch_feed(client: httpx.AsyncClient, db: Database, feed, settings: Se
         _mark_error(db, feed, msg, settings.fetch_interval_min)
         return FetchResult(feed["id"], False, message=msg)
     except httpx.HTTPError as e:
-        msg = f"接続エラー: {type(e).__name__} {e}".strip()
+        msg = f"接続エラー: {type(e).__name__}"
         _mark_error(db, feed, msg, settings.fetch_interval_min)
         return FetchResult(feed["id"], False, message=msg)
 
@@ -351,12 +369,26 @@ async def fetch_feed(client: httpx.AsyncClient, db: Database, feed, settings: Se
         _mark_error(db, feed, msg, settings.fetch_interval_min)
         return FetchResult(feed["id"], False, message=msg)
 
+    if has_xml_entity(content):
+        msg = "フィードとして解析できません: 不正な XML エンティティ定義を含んでいます"
+        _mark_error(db, feed, msg, settings.fetch_interval_min)
+        return FetchResult(feed["id"], False, message=msg)
+
     # feedparser.parse は bytes や文字列を「ファイル名」としても開こうとする(本文がパスだけのフィードで
-    # サーバ上のファイルを読んでしまう)ので、必ずファイルのようなオブジェクトとして渡す
-    parsed = await asyncio.to_thread(
-        feedparser.parse, io.BytesIO(content),
-        response_headers={k.lower(): v for k, v in resp.headers.items()},
-    )
+    # サーバ上のファイルを読んでしまう)ので、必ずファイルのようなオブジェクトとして渡す。
+    # response_headers には Content-Type だけを渡す(content-encoding や content-location による二重展開・
+    # ベース URL 書き換えを防ぐ)
+    resp_headers = {"content-type": ct} if (ct := resp.headers.get("content-type")) else {}
+    loop = asyncio.get_running_loop()
+    try:
+        parsed = await asyncio.wait_for(
+            loop.run_in_executor(_parse_pool, lambda: feedparser.parse(io.BytesIO(content), response_headers=resp_headers)),
+            PARSE_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        msg = f"取得エラー: フィードの解析に時間がかかりすぎました({int(PARSE_TIMEOUT)} 秒)"
+        _mark_error(db, feed, msg, settings.fetch_interval_min)
+        return FetchResult(feed["id"], False, message=msg)
     if parsed.bozo and not parsed.entries:
         msg = f"フィードとして解析できません: {type(parsed.get('bozo_exception')).__name__}"
         _mark_error(db, feed, msg, settings.fetch_interval_min)
@@ -424,8 +456,9 @@ async def fetch_due_feeds(db: Database, settings: Settings, force: bool = False,
                     return await fetch_feed(client, db, feed, settings)
                 except Exception as e:  # 1 フィードの失敗で全体を止めない
                     log.exception("feed fetch failed: %s", feed["url"])
-                    _mark_error(db, feed, f"内部エラー: {type(e).__name__}", settings.fetch_interval_min)
-                    return FetchResult(feed["id"], False, message=str(e))
+                    msg = f"内部エラー: {type(e).__name__}"
+                    _mark_error(db, feed, msg, settings.fetch_interval_min)
+                    return FetchResult(feed["id"], False, message=msg)
         return await asyncio.gather(*(run(f) for f in feeds))
 
 

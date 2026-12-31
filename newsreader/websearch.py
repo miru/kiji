@@ -280,10 +280,11 @@ def build_prompt(db: Database, settings: Settings, user_id: int) -> str:
     user = db.one("SELECT interest_profile FROM users WHERE id = ?", (user_id,))
     profile = (user["interest_profile"] if user else "") or profile_from_subscriptions(db, user_id)
     recent = db.query("SELECT title FROM web_picks WHERE user_id = ? ORDER BY id DESC LIMIT 30", (user_id,))
+    # 外部検索クエリの誘導を防ぐため、興味なし(disliked)にした記事タイトルは検索プロンプトに含めない
     parts = [
         f"今日の日付(日本時間): {datetime.now(JST):%Y-%m-%d}",
         f"提出する記事は最大 {settings.web_search_picks} 件です。",
-        _user_context(db, user_id, profile),
+        _user_context(db, user_id, profile, include_disliked=False),
         "<subscribed_sites>",
         *[f"- {h}" for h in _subscribed_sites(db, user_id)],
         "</subscribed_sites>",
@@ -410,6 +411,14 @@ def search(db: Database, settings: Settings, user_id: int, max_uses: int, client
     return {"picks": picks or [], "results": results, "searches": searches, "error": None if picks is not None else error}
 
 
+def _is_valid_http_url(url: str) -> bool:
+    try:
+        p = urlparse(url)
+    except ValueError:
+        return False
+    return p.scheme in ("http", "https") and bool(p.hostname)
+
+
 def save_picks(db: Database, settings: Settings, user_id: int, run_id: int, picks: list, results: dict) -> int:
     """候補を検証して保存し、保存した件数を返す。"""
     saved = 0
@@ -419,15 +428,15 @@ def save_picks(db: Database, settings: Settings, user_id: int, run_id: int, pick
         if not isinstance(p, dict):
             continue
         url = _clean(p.get("url"), 2000)
-        if urlparse(url).scheme not in ("http", "https"):
+        if not _is_valid_http_url(url):
             continue
         key = article_key(url)
         found = results.get(key)
         if found is None:
             log.info("web pick dropped (not in search results): %s", url)
             continue
-        # 照合キーはスキームを無視するので、実際に保存する検索結果の URL も http(s) か確かめる
-        if urlparse(found["url"]).scheme not in ("http", "https"):
+        # 照合キーはスキームを無視するので、実際に保存する検索結果の URL も http(s) + ホスト名ありか確かめる
+        if not _is_valid_http_url(found["url"]):
             continue
         # 購読フィードで既に取得している記事は出さない(一覧で読める)
         # --- later_add --- この利用者に見える記事だけを除く(ほかの利用者のフィードの記事や、ほかの利用者が

@@ -4,7 +4,9 @@ app.create_app から register() で登録する。トークンの検証と /mcp
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
@@ -14,14 +16,28 @@ from .twofa_web import reauth
 
 BRIDGE_FILE = Path(__file__).with_name("mcp_stdio.py")
 BRIDGE_NAME = "kiji_mcp_stdio.py"
+_SAFE_HOST = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,255}$")
+
+
+def _safe_host(raw: str) -> str:
+    host = (raw or "").strip()
+    if not _SAFE_HOST.fullmatch(host):
+        return ""
+    try:
+        p = urlsplit(f"https://{host}/")
+        _ = p.port
+    except ValueError:
+        return ""
+    return host if (p.hostname and "@" not in p.netloc) else ""
 
 
 def endpoint_url(settings, request: Request) -> str:
     """利用者に案内する MCP の接続先。NEWS_BASE_URL があればそれ、無ければ今開いているアドレスから作る。"""
     if settings.base_url:
         return settings.base_url.rstrip("/") + "/mcp"
-    host = request.headers.get("host", "")
-    return f"{request.url.scheme}://{host}{settings.root_path}/mcp"
+    scheme = request.url.scheme if request.url.scheme in ("http", "https") else "https"
+    host = _safe_host(request.headers.get("host", "")) or _safe_host(request.url.netloc) or "localhost"
+    return f"{scheme}://{host}{settings.root_path}/mcp"
 
 
 def register(app: FastAPI, *, db, settings, current_user, check_csrf, render, flash_redirect) -> None:
