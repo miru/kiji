@@ -29,10 +29,11 @@
   <section class="card">
     <h2>リカバリーコードを作り直す</h2>
     <p class="muted">新しい 10 個のコードを作ります。以前のコードはすべて使えなくなります。</p>
-    <form method="post" action="{{ root }}/settings/2fa/recovery" class="add-feed">
+    <form method="post" action="{{ root }}/settings/2fa/recovery" class="stack">
       <input type="hidden" name="csrf" value="{{ user.csrf }}">
-      <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="32" required placeholder="認証アプリのコード" aria-label="認証アプリのコード" spellcheck="false" autocapitalize="off">
-      <button class="btn primary" type="submit">作り直す</button>
+      <label>現在のパスワード<input name="password" type="password" autocomplete="current-password" required></label>
+      <label>認証アプリのコード(またはリカバリーコード)<input name="code" autocomplete="one-time-code" maxlength="32" required spellcheck="false" autocapitalize="off"></label>
+      <div class="row-btns"><button class="btn primary" type="submit">作り直す</button></div>
     </form>
   </section>
 

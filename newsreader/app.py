@@ -7,6 +7,7 @@ import logging
 import platform
 import re
 import sqlite3
+import time
 import traceback
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -191,6 +192,17 @@ def _own_origins(request: Request, configured: frozenset[str]) -> set[str]:
     return own
 
 
+def is_page_visit(request: Request) -> bool:
+    """利用者がこのサイトの中から(またはアドレスを直接開いて)画面を開いた要求か。GET で状態を変える前に確かめる。
+
+    別のサイトからの移動と、画像の埋め込み・fetch() などのサブリクエストは False。ヘッダーを送らないブラウザは True。
+    Service Worker(static/sw.js)が fetch(event.request) で取り直した画面の移動は、Sec-Fetch-Mode は navigate のまま、
+    Sec-Fetch-Dest が empty になる。記事に埋め込まれた画像や fetch() は mode を navigate にできないので、empty も認めてよい。
+    """
+    site, mode, dest = (request.headers.get(f"sec-fetch-{k}", "").strip().lower() for k in ("site", "mode", "dest"))
+    return site in ("", "same-origin", "none") and mode in ("", "navigate") and dest in ("", "document", "empty")
+
+
 def is_cross_site(request: Request, configured: frozenset[str] = frozenset()) -> bool:
     """状態を変える要求が、別のサイト(このアプリ以外のオリジン)のページから送られたものか。"""
     if request.method in _SAFE_METHODS:
@@ -325,11 +337,12 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     templates.env.globals["digest_hint"] = digest.HINT_UNREAD  # --- digest ---
     templates.env.globals["noimage_v"] = NOIMAGE_VERSION  # --- thumbs ---
     cookie_path = root + "/" if root else "/"
-    # HTTPS で(Secure を付けて)パスの接頭辞なしで置くときは、Cookie の名前に __Host- を付ける。ブラウザは
-    # __Host- の Cookie を、このホスト自身が Secure・Path=/・Domain なしで設定したときだけ受け取るので、同じ
-    # 親ドメイン(例: 同じ tailnet の *.ts.net)のほかのホストが、自分のセッションの Cookie を送り込めない
-    # (Cookie tossing。気づかないうちに攻撃者のアカウントでログインさせられる)
-    cookie_prefix = "__Host-" if settings.cookie_secure and cookie_path == "/" else ""
+    # HTTPS で(Secure を付けて)パスの接頭辞なしで置くときは、Cookie の名前に __Host- を付ける。
+    # サブパスで HTTPS のときは __Secure- を付け、HTTP 経由での書き換えや送出をブラウザに拒否させる。
+    if settings.cookie_secure:
+        cookie_prefix = "__Host-" if cookie_path == "/" else "__Secure-"
+    else:
+        cookie_prefix = ""
     session_cookie = cookie_prefix + COOKIE
 
     # --- 共通 -----------------------------------------------------------------
@@ -385,11 +398,11 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         # HTTPS(NEWS_COOKIE_SECURE)で動かしているときは、ブラウザに HTTP で接続させない
         if settings.cookie_secure:
             resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000")
-        # __Host- を付ける前の名前の Cookie(この版より前のログイン)は、サーバー側のセッションごと消す
+        # __Host- / __Secure- を付ける前の名前の Cookie(この版より前のログイン)は、サーバー側のセッションごと消す
         legacy = request.cookies.get(COOKIE) if cookie_prefix else None
         if legacy:
             await asyncio.to_thread(auth.delete_session, db, legacy)
-            resp.delete_cookie(COOKIE, path="/", secure=settings.cookie_secure, httponly=True, samesite="lax")
+            resp.delete_cookie(COOKIE, path=cookie_path, secure=settings.cookie_secure, httponly=True, samesite="lax")
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
         # same-origin: 外のサイト(元記事・画像)には Referer を送らない(no-referrer と同じ)。アプリ自身への
         # 送信にだけ付ける。no-referrer だと、ブラウザは自分の画面からのフォームの POST にも Origin: null を
@@ -399,9 +412,12 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault(
             "Content-Security-Policy",
-            "default-src 'self'; img-src * data:; media-src *; style-src 'self'; script-src 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            "default-src 'self'; img-src * data:; media-src 'none'; object-src 'none'; style-src 'self'; "
+            "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         )
+        # Set-Cookie を含む応答(ログイン・セッション再発行・ログアウトなど)はキャッシュさせない
+        if "set-cookie" in resp.headers:
+            resp.headers["Cache-Control"] = "no-store"
         # --- cache-control --- ログインした利用者への応答(画面・API・転送)は、プロキシなどの共有キャッシュに
         # 保存させず、ブラウザにも使う前にサーバーへ確かめさせる。ハンドラーが自分で付けた値(no-store など)は
         # 変えず、静的ファイルには付けない。Service Worker が保存するページ(「この端末に保存」。static/sw.js)は
@@ -538,6 +554,10 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
 
     # --- 認証 -----------------------------------------------------------------
 
+    # 送信元(IP アドレス)ごとのログイン失敗の制限(メモリ上。auth.LoginThrottle)
+    login_throttle = auth.LoginThrottle()
+    app.state.login_throttle = login_throttle
+
     # --- twofa ---
     from . import twofa, twofa_web
     start_2fa = twofa_web.register(app, db=db, settings=settings, current_user=current_user, check_csrf=check_csrf,
@@ -550,7 +570,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     passkey_web.register(app, db=db, settings=settings, current_user=current_user, check_csrf=check_csrf,
                          require_admin=require_admin, render=render, cookie_path=cookie_path,
                          session_cookie=session_cookie, cookie_prefix=cookie_prefix,
-                                   safe_next=_safe_next)
+                         safe_next=_safe_next, login_throttle=login_throttle)
     # ログイン画面に「パスキーでログイン」を出すか(NEWS_PASSKEY_ORIGIN が設定されているとき)
     templates.env.globals["passkey_login"] = passkey.available(settings)
     # --- /passkey ---
@@ -566,11 +586,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     def login_page(request: Request, next: str = "/"):
         if current_user(request, require=False, allow_pw_change=True):
             return RedirectResponse("/", status_code=303)
-        return render(request, "login.html", next=_safe_next(next), error=None)
-
-    # 送信元(IP アドレス)ごとのログイン失敗の制限(メモリ上。auth.LoginThrottle)
-    login_throttle = auth.LoginThrottle()
-    app.state.login_throttle = login_throttle
+        resp = render(request, "login.html", next=_safe_next(next), error=None)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.post("/login")
     def login(request: Request, username: str = Form(...), password: str = Form(...), next: str = Form("/")):
@@ -583,21 +601,28 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                           error="ログインの試行が多すぎます。しばらく待ってから再度お試しください。")
             resp.status_code = 429
             resp.headers["Retry-After"] = str(login_throttle.retry_after(client))
+            resp.headers["Cache-Control"] = "no-store"
             return resp
         # 長すぎるユーザー名・パスワードは、記録も照合もせずに誤りとして扱う(login_failures を太らせない)
         if auth.username_too_long(username) or auth.password_too_long(password):
-            return render(request, "login.html", next=_safe_next(next), error="ユーザー名またはパスワードが違います。")
+            resp = render(request, "login.html", next=_safe_next(next), error="ユーザー名またはパスワードが違います。")
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
         # 確かめる前に 1 回分を予約する(同時に送られても、ロックの上限を超えてパスワードを確かめない)。
         # ロック中は記録を変えない(ロック中の試行でロックが延びたり、段階が進んだりしない)
         if not auth.begin_attempt(db, username):
-            return render(request, "login.html", next=_safe_next(next),
+            resp = render(request, "login.html", next=_safe_next(next),
                           error="ログインの失敗が続いたため、しばらく待ってから再度お試しください。")
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
         user = db.one("SELECT * FROM users WHERE username = ?", (username,))
         # ユーザーが無いときも同じだけ時間をかけて照合する(応答時間でユーザー名の有無がわからないように)
         ok = auth.verify_password_or_dummy(password, user["password_hash"] if user else None)
         if user is None or not user["is_active"] or not ok:
             auth.attempt_failed(db, username)
-            return render(request, "login.html", next=_safe_next(next), error="ユーザー名またはパスワードが違います。")
+            resp = render(request, "login.html", next=_safe_next(next), error="ユーザー名またはパスワードが違います。")
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
         login_throttle.succeeded(client)
         # --- twofa ---
         if twofa.is_enabled(user):
@@ -631,34 +656,32 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
     @app.get("/password", response_class=HTMLResponse)
     def password_page(request: Request):
         user = current_user(request, allow_pw_change=True)
-        return render(request, "password.html", user, error=None, done=False)
+        return render(request, "password.html", user, error=None, done=False, needs_code=twofa.is_enabled(user))
 
     @app.post("/password", response_class=HTMLResponse)
     def password_change(request: Request, current: str = Form(...), new: str = Form(...), confirm: str = Form(...),
-                        csrf: str = Form(None)):
+                        code: str = Form(""), csrf: str = Form(None)):
         user = current_user(request, allow_pw_change=True)
         check_csrf(request, user, csrf)
-        error = None
-        # 現在のパスワードの誤りもログインの失敗に数える(盗まれたセッションからの総当たりを防ぐ)
-        if auth.password_too_long(current):
-            error = "現在のパスワードが違います。"  # 長すぎる値は照合しない(正しいパスワードではありえない)
-        elif not auth.begin_attempt(db, user["username"]):
-            error = "パスワードの誤りが続いたため、しばらく待ってから再度お試しください。"
-        elif not auth.verify_password(current, user["password_hash"]):
-            auth.attempt_failed(db, user["username"])
-            error = "現在のパスワードが違います。"
-        else:
-            auth.attempt_succeeded(db, user["username"])
-            if new != confirm:
-                error = "新しいパスワードが一致しません。"
-            else:
-                error = auth.validate_new_password(new)
+        needs_code = twofa.is_enabled(user)
+        # 新しいパスワードを先に確かめる(入力の誤りだけで、1 回しか使えないコードを使用済みにしないように。
+        # 現在のパスワードが合っているかどうかは、ここではまだ確かめず、応答にも表れない)
+        error = "新しいパスワードが一致しません。" if new != confirm else auth.validate_new_password(new)
+        if error is None:
+            # 現在のパスワード(2FA 有効時は認証コードも)で本人確認する
+            error = twofa_web.reauth(db, user, password=current, code=code if needs_code else None)
+            if error == "パスワードが違います。":
+                error = "現在のパスワードが違います。"
+            elif error == "パスワードまたはコードが違います。":
+                error = "現在のパスワードまたはコードが違います。"
         if error:
-            return render(request, "password.html", user, error=error, done=False)
+            resp = render(request, "password.html", user, error=error, done=False, needs_code=needs_code)
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
         db.execute("UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
                    (auth.hash_password(new), user["id"]))
-        # 他の端末(盗まれたかもしれないセッションを含む)はログアウトさせ、今の端末だけ残す
-        auth.delete_other_sessions(db, user["id"], request.cookies.get(session_cookie))
+        # 既存のセッションをすべて失効させ、今の端末には新しいセッショントークンを発行する
+        new_token, new_csrf = auth.rotate_session(db, user["id"], settings.session_days, keep_csrf=user["csrf"])
         twofa.delete_user_challenges(db, user["id"])  # --- twofa --- 古いパスワードで始めた 2 段階目も無効にする
         done = "パスワードを変更しました。"
         # --- passkey --- パスキーはパスワードを変えても使えるので、覚えのないものが無いか確かめてもらう
@@ -667,7 +690,10 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         # --- mcp --- MCP のトークンもパスワードを変えても使えるので、同じく確かめてもらう
         if mcptoken.count_for_user(db, user["id"]) or oauth.grant_count(db, user["id"]):
             done += "設定の「AI アプリから使う(MCP)」に、覚えのないトークン・接続が無いかも確認してください。"
-        return flash_redirect(user, "/", msg=done)
+        resp = RedirectResponse(auth.flash_url(new_csrf, "/", msg=done), status_code=303)
+        resp.set_cookie(session_cookie, new_token, max_age=settings.session_days * 86400, httponly=True,
+                        secure=settings.cookie_secure, samesite="lax", path=cookie_path)
+        return resp
 
     # --- 記事一覧 ---------------------------------------------------------------
 
@@ -922,9 +948,11 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                 vuln_card = {"stats": vuln.stats(vdays), "top": vuln.highlights(vdays, 3)}
         picks = pick_rows if show_picks else []
         # Web で見つけたおすすめ: トップページを開いたときに、条件を満たしていれば裏で検索を始める
+        # (画像埋め込みなどのサブリクエストや外部サイト遷移で勝手に課金・検索が発火しないよう確認する)
         web = None
         if show_picks and folder is None and user["web_search"] and websearch.available(mine := own(user)):
-            websearch.maybe_start(db, mine, user)
+            if is_page_visit(request):
+                websearch.maybe_start(db, mine, user)
             web = web_context(user, mine)
         feed_row = db.one("SELECT f.id, COALESCE(NULLIF(s.title,''), f.title) AS title, f.site_url FROM feeds f "
                           "JOIN subscriptions s ON s.feed_id = f.id AND s.user_id = ? WHERE f.id = ?",
@@ -1081,10 +1109,9 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             raise HTTPException(404, "記事が見つかりません。")
         art = db.one("SELECT summary_html, full_html, full_status, author FROM articles WHERE id = ?", (article_id,))
         # 「この端末に保存」でまとめて取得するときは既読にしない(開いて読んだわけではないため)。
-        # 別のサイトのページからの移動(Sec-Fetch-Site が same-site・cross-site)でも既読にしない。GET で
-        # 状態が変わるので、そうしないと別のサイトが記事の番号を順に開かせて、既読を書き換えられる
-        fetch_site = request.headers.get("sec-fetch-site", "none").strip().lower()
-        if request.headers.get("x-kiji-offline") != "1" and fetch_site in ("same-origin", "none"):
+        # 別のサイトのページからの移動(Sec-Fetch-Site が same-site・cross-site)や、画像埋め込みなどの
+        # サブリクエストでも既読にしない(is_page_visit)。
+        if request.headers.get("x-kiji-offline") != "1" and is_page_visit(request):
             ts = now_iso()
             # --- read-history --- opened_at: 「最近読んだ」の「開いた記事」に使う(開くたびに更新)
             db.execute(
@@ -1136,7 +1163,8 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
             raise HTTPException(404, "記事が見つかりません。")
         data = await thumbs.ensure(db, settings, article_id)
         if data is None:
-            return RedirectResponse(f"{root}/static/noimage.svg?v={NOIMAGE_VERSION}", status_code=302)
+            # 接頭辞(root)は RootPathMiddleware が付ける(ここで付けると二重になる)
+            return RedirectResponse(f"/static/noimage.svg?v={NOIMAGE_VERSION}", status_code=302)
         return Response(content=data, media_type="image/webp", headers={
             "Cache-Control": "private, max-age=604800",
             # 画像として直接開かれても、何も読み込ませず、スクリプトも動かさない
@@ -1442,11 +1470,43 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         return RedirectResponse(_next_with_query(next, auth.flash_params(user["csrf"], msg=msg)), status_code=303)
     # --- /read-history ---
 
+    from . import inflight
+    profile_gate = inflight.Gate(per_user=1)
+    rescore_gate = inflight.Gate(per_user=1)
+    profile_history: dict[int, list[float]] = {}
+    rescore_history: dict[int, list[float]] = {}
+    PROFILE_DAILY_LIMIT = 10
+    RESCORE_HOURLY_LIMIT = 20
+
+    def _allow_window(bucket: dict[int, list[float]], lock, uid: int, window_sec: float, limit: int) -> bool:
+        now_t = time.monotonic()
+        with lock:
+            recent = [t for t in bucket.get(uid, ()) if now_t - t < window_sec]
+            if len(recent) >= limit:
+                bucket[uid] = recent
+                return False
+            recent.append(now_t)
+            bucket[uid] = recent
+            return True
+
     @app.post("/api/rescore")
     async def rescore(request: Request):
         user = current_user(request)
         check_csrf(request, user, None)
-        result = await asyncio.to_thread(recommend.rescore_user, db, user["id"], own(user))
+        uid = user["id"]
+        if not _allow_window(rescore_history, rescore_gate.limit_lock, uid, 3600.0, RESCORE_HOURLY_LIMIT):
+            raise HTTPException(429, "再計算の回数が上限に達しました。しばらく待ってから再度お試しください。")
+        mine = own(user)
+
+        def run_rescore():
+            with rescore_gate.enter(uid, uid) as state:
+                if state != inflight.LEAD:
+                    return None
+                return recommend.rescore_user(db, uid, mine)
+
+        result = await asyncio.to_thread(run_rescore)
+        if result is None:
+            raise HTTPException(429, "すでに再計算を実行中です。終わってから再度お試しください。")
         return result
 
     # --- 設定 -----------------------------------------------------------------
@@ -1475,7 +1535,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         for s in subs:
             grouped.setdefault(s["folder"], []).append(s)
         mine = own(user)
-        return render(request, "settings.html", user, grouped=grouped, sub_count=len(subs),
+        resp = render(request, "settings.html", user, grouped=grouped, sub_count=len(subs),
                       folder_names=sorted(grouped.keys()),
                       passkey_count=passkey.count_for_user(db, user["id"]),  # --- passkey ---
                       mcp_count=mcptoken.count_for_user(db, user["id"]) + oauth.grant_count(db, user["id"]),  # --- mcp ---
@@ -1497,6 +1557,8 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                       kev_status=kev.status(db),
                       display_fields=display.FIELDS,  # --- display-prefs ---
                       watch_picks_max=watch.PICKS_MAX)  # --- watch ---
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.post("/settings/profile")
     def save_profile(request: Request, profile: str = Form(""), csrf: str = Form(None)):
@@ -1575,17 +1637,30 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         mine = own(user)
         if not mine.ai_enabled:
             return flash_redirect(user, "/settings#profile", error="AI を使えません(設定の「AI の API キー」を確かめてください)。")
-        profile = user["interest_profile"] or recommend.profile_from_subscriptions(db, user["id"])
+        uid = user["id"]
+        if not _allow_window(profile_history, profile_gate.limit_lock, uid, 86400.0, PROFILE_DAILY_LIMIT):
+            return flash_redirect(user, "/settings#profile",
+                                  error=f"AI による興味プロファイル更新は 24 時間で {PROFILE_DAILY_LIMIT} 回までです。")
+        profile = user["interest_profile"] or recommend.profile_from_subscriptions(db, uid)
+
+        def run_refine():
+            with profile_gate.enter(uid, uid) as state:
+                if state != inflight.LEAD:
+                    return "busy"
+                return recommend.ai_refine_profile(db, uid, profile, mine)
+
         try:
-            new = await asyncio.to_thread(recommend.ai_refine_profile, db, user["id"], profile, mine)
+            new = await asyncio.to_thread(run_refine)
         except Exception as e:
-            log.warning("profile refine failed: %s", e)
+            log.warning("profile refine failed: %s", type(e).__name__)
             new = None
+        if new == "busy":
+            return flash_redirect(user, "/settings#profile", error="すでに AI による更新を実行中です。終わってから再度お試しください。")
         if not new:
             return flash_redirect(user, "/settings#profile", error="AI による更新に失敗しました。")
-        db.execute("UPDATE users SET interest_profile = ?, profile_updated_at = ? WHERE id = ?", (new, now_iso(), user["id"]))
+        db.execute("UPDATE users SET interest_profile = ?, profile_updated_at = ? WHERE id = ?", (new, now_iso(), uid))
         db.execute("UPDATE user_articles SET ai_scored_at = NULL, ai_score = NULL WHERE user_id = ? AND read_at IS NULL",
-                   (user["id"],))
+                   (uid,))
         return flash_redirect(user, "/settings#profile", msg="反応をもとに興味プロファイルを更新しました。内容を確認してください。")
 
     @app.post("/settings/subscriptions/add")
@@ -1744,8 +1819,11 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
         try:
             # 解析と登録は別のスレッドで行う(大きなファイルのあいだ、ほかの画面の応答を止めない)
             result = await asyncio.to_thread(opml.import_opml, db, user["id"], data)
-        except Exception as e:
+        except ValueError as e:
             return flash_redirect(user, "/settings#opml", error=f"OPML を読み込めませんでした: {e}")
+        except Exception as e:
+            log.warning("OPML import failed: %s", type(e).__name__)
+            return flash_redirect(user, "/settings#opml", error="OPML を読み込めませんでした。ファイル形式を確認してください。")
         if result.added and not jobs.is_running():
             spawn(jobs.run_cycle(db, settings))
         # 件数と、上限や不正な URL で取り込まなかった件数の説明(opml.ImportResult.summary)
@@ -1798,7 +1876,7 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                     summary = j["detail"]
             jobs_rows.append({"started_at": j["started_at"], "finished_at": j["finished_at"], "summary": summary})
         from . import backup  # 自動バックアップの状況(最後のバックアップの日時・大きさ・失敗)
-        return render(request, "admin.html", user, users=users, feeds=feeds, counts=counts, jobs=jobs_rows,
+        resp = render(request, "admin.html", user, users=users, feeds=feeds, counts=counts, jobs=jobs_rows,
                       running=jobs.is_running(), msg=msg, temp=temp, ai_usage=usage.summary(db, settings=settings),
                       usage_retention=usage.RETENTION_DAYS,
                       # --- openai_compat ---
@@ -1807,6 +1885,8 @@ def create_app(settings: Settings = default_settings, db: Database | None = None
                       legacy_keys=aikeys.legacy_state(db),  # --- aikeys ---
                       backup=backup.status(db, settings), human_size=backup.human_size,
                       server=server_status())
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     def server_status() -> dict:
         """管理画面の「このサーバ」: 動いている版と、ディスク上の(設置済みの)ファイルの版。
@@ -2240,13 +2320,13 @@ def _install_filters(templates: Jinja2Templates) -> None:
         return urlparse(url or "").netloc.removeprefix("www.")
 
     def http_url(url: str | None) -> str:
-        """リンク先に使う URL。http(s) 以外(javascript: など)は空にする。"""
+        """リンク先に使う URL。http(s) 以外(javascript: など)やホスト名の無い URL は空にする。"""
         url = (url or "").strip()
         try:
-            scheme = urlparse(url).scheme.lower()
+            p = urlparse(url)
         except ValueError:
             return ""
-        return url if scheme in ("http", "https") else ""
+        return url if p.scheme.lower() in ("http", "https") and bool(p.hostname) else ""
 
     def safe_html(s: str | None):
         # 保存時に adfilter.clean_html で無害化済み

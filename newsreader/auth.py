@@ -138,6 +138,20 @@ def delete_other_sessions(db: Database, user_id: int, keep_token: str | None) ->
     db.execute("DELETE FROM sessions WHERE user_id = ? AND token != ?", (user_id, _digest(keep_token or "")))
 
 
+def rotate_session(db: Database, user_id: int, days: int, *, keep_csrf: str | None = None) -> tuple[str, str]:
+    """その利用者の既存セッションをすべて消し、新しいセッショントークンを発行する。"""
+    token = secrets.token_urlsafe(32)
+    csrf = keep_csrf or secrets.token_urlsafe(24)
+    expires = (datetime.now(timezone.utc) + timedelta(days=days)).replace(microsecond=0).isoformat()
+    with db.connect() as conn:
+        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        conn.execute(
+            "INSERT INTO sessions(token, user_id, csrf, created_at, expires_at) VALUES (?,?,?,?,?)",
+            (_digest(token), user_id, csrf, now_iso(), expires),
+        )
+    return token, csrf
+
+
 # --- ログイン試行の制限 -------------------------------------------------------
 #
 # パスワード・2 段階目のコードを確かめる前に、begin_attempt() で「試す権利」を 1 回分予約する

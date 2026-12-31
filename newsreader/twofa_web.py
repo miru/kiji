@@ -208,18 +208,21 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, require_ad
         codes = twofa.confirm_enrollment(db, user["id"], code, session_token)
         if codes is None:
             return back(user, error="コードが違います。認証アプリに表示されている 6 桁の数字を入力してください。")
-        # 他の端末(盗まれたかもしれないセッションを含む)はログアウトさせ、今の端末だけ残す
-        auth.delete_other_sessions(db, user["id"], request.cookies.get(session_cookie))
-        user = current_user(request)
-        return page(request, user, msg="2 段階認証を有効にしました。", codes=codes)
+        # 既存セッション(盗まれたかもしれないセッションを含む)をすべて失効させ、今の端末には新しいセッションを発行する
+        new_token, _ = auth.rotate_session(db, user["id"], settings.session_days, keep_csrf=user["csrf"])
+        new_user = auth.load_session(db, new_token)
+        resp = page(request, new_user, msg="2 段階認証を有効にしました。", codes=codes)
+        resp.set_cookie(session_cookie, new_token, max_age=settings.session_days * 86400, httponly=True,
+                        secure=settings.cookie_secure, samesite="lax", path=cookie_path)
+        return resp
 
     @app.post("/settings/2fa/recovery", response_class=HTMLResponse)
-    def twofa_recovery(request: Request, code: str = Form(""), csrf: str = Form(None)):
+    def twofa_recovery(request: Request, password: str = Form(""), code: str = Form(""), csrf: str = Form(None)):
         user = current_user(request)
         check_csrf(request, user, csrf)
         if not twofa.is_enabled(user):
             return back(user, error="2 段階認証は有効になっていません。")
-        if (err := reauth(db, user, code=code)) is not None:
+        if (err := reauth(db, user, password=password, code=code)) is not None:
             return back(user, error=err)
         codes = twofa.replace_recovery_codes(db, user["id"])
         return page(request, user, msg="リカバリーコードを作り直しました。以前のコードは使えません。", codes=codes)

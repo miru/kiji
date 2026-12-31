@@ -205,7 +205,7 @@ def redirect_matches(requested: str, registered: list[str]) -> bool:
         req.port  # 不正なポートなら ValueError
     except ValueError:
         return False
-    if not _is_loopback(req) or req.fragment or req.username or req.password:
+    if not _is_loopback(req) or req.fragment or req.username or req.password or "@" in req.netloc:
         return False
     for item in registered:
         try:
@@ -257,7 +257,7 @@ def _check_metadata(client_id: str, doc) -> dict:
             p.port
         except ValueError:
             continue
-        if p.fragment or p.username or p.password:
+        if p.fragment or p.username or p.password or "@" in p.netloc or not p.hostname:
             continue
         # https か、ループバックの http だけ
         if p.scheme == "https" or _is_loopback(p):
@@ -351,6 +351,8 @@ def exchange_code(db: Database, settings, *, code: str | None, client_id: str | 
     """grant_type=authorization_code。成功ならトークンの応答(dict)、失敗なら OAuthError。"""
     if not client_id:
         raise OAuthError("invalid_request", "client_id is required.")
+    if client_id not in settings.oauth_clients:
+        raise OAuthError("invalid_client", "This client is not allowed on this server.")
     if not code or not redirect_uri or not code_verifier:
         raise OAuthError("invalid_request", "code, redirect_uri and code_verifier are required.")
     # 形の合わないコードは、データベースを見ずに断る(公開の入口に誰でも送れるので)
@@ -360,6 +362,9 @@ def exchange_code(db: Database, settings, *, code: str | None, client_id: str | 
         raise OAuthError("invalid_grant", "The code_verifier is malformed.")
     if resource is not None and resource != resource_url(settings):
         raise OAuthError("invalid_target", "Unknown resource.")
+    # 存在しないコードで SQLite の書き込みロック(BEGIN IMMEDIATE)を取らないよう、先に読み取りで確認する
+    if db.one("SELECT 1 FROM oauth_codes WHERE code_hash = ?", (_digest(code),)) is None:
+        raise OAuthError("invalid_grant", "The authorization code is invalid.")
     now = _now()
     # 失敗しても、コードを使用済みにしたこと・接続の取り消しは残す(例外で巻き戻さない)
     with db.connect() as conn:
@@ -412,11 +417,17 @@ def refresh_grant(db: Database, settings, *, refresh_token: str | None, client_i
     """grant_type=refresh_token。リフレッシュトークンを新しいものに替えて、トークンの応答を返す。"""
     if not client_id:
         raise OAuthError("invalid_request", "client_id is required.")
+    if client_id not in settings.oauth_clients:
+        raise OAuthError("invalid_client", "This client is not allowed on this server.")
     body = (refresh_token or "")[len(REFRESH_PREFIX):]
     if not (refresh_token or "").startswith(REFRESH_PREFIX) or len(body) != 43 or not _B64URL.match(body):
         raise OAuthError("invalid_grant", "The refresh token is invalid.")
     if resource is not None and resource != resource_url(settings):
         raise OAuthError("invalid_target", "Unknown resource.")
+    # 存在しないトークンで書き込みロック(BEGIN IMMEDIATE)を取らないよう、先に読み取りで確認する
+    digest = _digest(refresh_token)
+    if db.one("SELECT 1 FROM oauth_grants WHERE refresh_hash = ? OR prev_refresh_hash = ?", (digest, digest)) is None:
+        raise OAuthError("invalid_grant", "The refresh token is invalid or was already used.")
     now = _now()
     with db.connect() as conn:
         if not conn.in_transaction:
@@ -469,19 +480,22 @@ def looks_like_access_token(value: str | None) -> bool:
     return bool(value) and value.startswith(ACCESS_PREFIX) and len(value) <= 200 and value.isascii()
 
 
-def verify_access(db: Database, token: str | None):
+def verify_access(db: Database, token: str | None, settings=None):
     """アクセストークンを確かめ、使えるなら (トークンの情報, 利用者の行) を返す。使えなければ None。
 
     トークンの情報は mcptoken.verify の行と同じように id(回数制限の鍵)と can_write を持つ。
+    settings が渡されたときは、発行元 client_id が現在の許可リスト(oauth_clients)に含まれるかも確かめる。
     """
     if not looks_like_access_token(token):
         return None
     now = now_iso()
     row = db.one("""SELECT a.expires_at, g.id AS grant_id, g.user_id, (a.can_write AND g.can_write) AS can_write,
-                           g.last_used_at, g.client_host
+                           g.last_used_at, g.client_id, g.client_host
                     FROM oauth_access a JOIN oauth_grants g ON g.id = a.grant_id
                     WHERE a.token_hash = ?""", (_digest(token),))
     if row is None or row["expires_at"] <= now:
+        return None
+    if settings is not None and row["client_id"] not in settings.oauth_clients:
         return None
     user = db.one("SELECT * FROM users WHERE id = ?", (row["user_id"],))
     if not _user_ok(user):

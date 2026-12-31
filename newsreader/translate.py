@@ -363,6 +363,84 @@ def _prepare(db: Database, article_id: int):
     return None, row
 
 
+def _collect_source_urls(source_html: str, base_url: str | None) -> set[str]:
+    """原文 HTML に含まれるリンク・画像 URL を正規化して集める。"""
+    from urllib.parse import urljoin, urlparse
+    urls: set[str] = set()
+    if not source_html or not source_html.strip():
+        return urls
+    try:
+        doc = lxml_html.fragment_fromstring(source_html, create_parent="div")
+    except Exception:
+        return urls
+
+    def add(raw: str | None) -> None:
+        if not raw:
+            return
+        u = raw.strip()
+        if not u:
+            return
+        resolved = urljoin(base_url, u) if base_url else u
+        try:
+            p = urlparse(resolved)
+        except ValueError:
+            return
+        if p.scheme in ("http", "https") and p.hostname:
+            urls.add(resolved)
+
+    for el in doc.iter():
+        if not isinstance(el.tag, str):
+            continue
+        tag = el.tag.lower()
+        if tag == "a":
+            add(el.get("href"))
+        elif tag == "img":
+            add(el.get("src"))
+            for attr in ("data-src", "data-original", "data-lazy-src"):
+                add(el.get(attr))
+        elif tag == "source":
+            for u, _ in adfilter.parse_srcset(el.get("srcset")):
+                add(u)
+    return urls
+
+
+def _restrict_urls(translated_html: str, source_html: str, base_url: str | None) -> str:
+    """翻訳結果 HTML 内の <a href>・<img src>・<source srcset> を、原文 HTML に存在した URL だけに制限する。
+
+    LLM 翻訳時に記事内のプロンプトインジェクションでフィッシング URL や外部トラッキング画像を
+    勝手に差し込まれるのを防ぐ。許可外リンクはテキストを残してタグだけ外し、許可外画像は削除する。
+    """
+    if not translated_html or not translated_html.strip():
+        return ""
+    allowed = _collect_source_urls(source_html, base_url)
+    try:
+        doc = lxml_html.fragment_fromstring(translated_html, create_parent="div")
+    except Exception:
+        return translated_html
+    for el in list(doc.iter()):
+        if not isinstance(el.tag, str) or el.getparent() is None:
+            continue
+        tag = el.tag.lower()
+        if tag == "a":
+            href = (el.get("href") or "").strip()
+            if href and href not in allowed:
+                el.drop_tag()
+        elif tag == "img":
+            src = (el.get("src") or "").strip()
+            if src and src not in allowed:
+                el.drop_tree()
+        elif tag == "source":
+            kept = [f"{u} {desc}".strip() for u, desc in adfilter.parse_srcset(el.get("srcset")) if u in allowed]
+            if kept:
+                el.set("srcset", ", ".join(kept))
+            else:
+                el.drop_tree()
+    parts = [doc.text or ""]
+    for child in doc:
+        parts.append(lxml_html.tostring(child, encoding="unicode"))
+    return "".join(parts).strip()
+
+
 def _translate_and_save(db: Database, row, user_id: int, provider: str, settings: Settings, client) -> dict:
     article_id = row["id"]
     src = _source(row)
@@ -385,6 +463,8 @@ def _translate_and_save(db: Database, row, user_id: int, provider: str, settings
             log.warning("article translation failed (%s): %s", provider, e)
             return {"ok": False, "message": FAILED}
         html = adfilter.clean_html(raw_html, row["url"]) if raw_html else ""
+        if html and provider in translators.LLM_PROVIDERS:
+            html = _restrict_urls(html, body, row["url"])
         if not html:
             return {"ok": False, "message": "翻訳できませんでした。"}
         title_ja = title_ja.strip()[:300]

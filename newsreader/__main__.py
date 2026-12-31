@@ -335,7 +335,7 @@ def _backup_command(args) -> None:
             sys.exit("kiji サービスが動いています。先に sudo systemctl stop kiji で止めてから実行してください。\n"
                      "(戻したあとは sudo systemctl start kiji)")
         print(f"{src} を {settings.db_path} に戻します。今のデータベースは別名で退避します。")
-        print("戻すとログイン状態はすべて解除され、パスワードもバックアップを取った時点のものに戻ります。")
+        print("戻すとログイン状態・MCP トークン・OAuth アプリ接続はすべて解除され、パスワードもバックアップを取った時点のものに戻ります。")
         # --force でも、データベースを開いているプロセスがあれば復元の処理の中で中止する
         print("サーバ(python -m newsreader serve)が動いている場合は、先に止めてください。")
         if not args.yes:
@@ -357,7 +357,8 @@ def _backup_command(args) -> None:
             print(f"古い退避を消しました(新しいものから {backup.KEEP_PRE_RESTORE} 個を残します): "
                   + "、".join(result.removed))
         print("復元しました。サーバを起動してください(systemd で動かしているなら sudo systemctl start kiji)。")
-        print("注意: ログイン状態はすべて解除したので、全員がログインし直す必要があります。"
+        print("注意: ログイン状態・MCP トークン・OAuth アプリ接続はすべて解除したので、全員がログインし直す必要があります"
+              "(MCP トークン・OAuth 接続も再発行・再接続が必要です)。"
               "パスワードもバックアップを取った時点のものに戻っています(その後に変えたパスワードは使えません)。")
 
 

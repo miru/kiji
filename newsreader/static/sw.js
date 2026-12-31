@@ -240,10 +240,22 @@ async function refresh(key, res) {
   await cache.put(key, await stamp(res));
 }
 
+// キャッシュに CSRF トークンを残さない(共用端末で Cache Storage を読まれても CSRF 値が漏れないように)
+function stripCsrf(html) {
+  return html
+    .replace(/<meta\s+name="csrf-token"[^>]*>/gi, "")
+    .replace(/(<input\b[^>]*\bname="csrf"[^>]*\bvalue=")[^"]*(")/gi, "$1$2");
+}
+
 // 保存した時刻を付けた応答にする
 async function stamp(res) {
   const headers = new Headers(res.headers);
   headers.set("X-Kiji-Saved-At", new Date().toISOString());
+  const ctype = (headers.get("Content-Type") || "").toLowerCase();
+  if (ctype.includes("text/html")) {
+    headers.delete("Content-Length");
+    return new Response(stripCsrf(await res.text()), { status: res.status, statusText: res.statusText, headers });
+  }
   return new Response(await res.blob(), { status: res.status, statusText: res.statusText, headers });
 }
 

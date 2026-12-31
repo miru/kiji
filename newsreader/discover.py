@@ -24,7 +24,7 @@ import httpx
 import lxml.etree
 import lxml.html
 
-from . import netguard
+from . import extract, fetcher, netguard
 from .config import Settings
 
 log = logging.getLogger(__name__)
@@ -143,8 +143,10 @@ def _parse_feed(body: bytes):
     """feedparser で本文を解析する。
 
     bytes をそのまま渡すと、feedparser は中身をファイル名とみなしてローカルのファイルを開こうとするので、
-    必ずストリームにして渡す。
+    必ずストリームにして渡す。危険な実体(ENTITY)宣言を含む XML は解析しない。
     """
+    if fetcher.unsafe_xml_entity(body):
+        return feedparser.FeedParserDict(bozo=True, entries=[], feed={})
     return feedparser.parse(io.BytesIO(body))
 
 
@@ -264,7 +266,8 @@ async def _probe(client: httpx.AsyncClient, url: str) -> Candidate | None:
         return None
     if resp.status_code >= 400 or not looks_like_feed(_content_type(resp), body):
         return None
-    title, kind = await asyncio.to_thread(_feed_title, body)
+    loop = asyncio.get_running_loop()
+    title, kind = await loop.run_in_executor(extract._extract_pool, _feed_title, body)
     return Candidate(str(resp.url), title, kind)
 
 
@@ -333,7 +336,7 @@ async def _discover(url: str, settings: Settings) -> Result:
     except httpx.TooManyRedirects:
         return Result("error", message="リダイレクトが多すぎます。")
     except httpx.HTTPError as e:
-        return Result("error", message=f"接続エラー: {type(e).__name__} {e}".strip())
+        return Result("error", message=f"接続エラー: {type(e).__name__}")
     except (httpx.InvalidURL, ValueError, UnicodeError):
         # リダイレクト先(Location)が不正な URL のときなど
         return Result("error", message="リダイレクト先などの URL が不正なため、ページを確認できませんでした。")
@@ -344,7 +347,8 @@ async def _discover(url: str, settings: Settings) -> Result:
     if looks_like_feed(ctype, body):
         return Result("feed", url=url)
     # 先頭だけでは判定できなかったもの(HTML と明示されていないもの)は、解析して確かめる
-    if ctype not in _HTML_CT and await asyncio.to_thread(sniff_feed, body):
+    loop = asyncio.get_running_loop()
+    if ctype not in _HTML_CT and await loop.run_in_executor(extract._extract_pool, sniff_feed, body):
         return Result("feed", url=url)
     if not looks_like_html(ctype, body):
         # フィードの形が変わっているだけかもしれないので、入力された URL をそのまま登録してもらう
@@ -352,7 +356,7 @@ async def _discover(url: str, settings: Settings) -> Result:
         return Result("unknown", url=url, message="フィードかどうかを判定できませんでした。")
 
     final_url = str(resp.url)
-    cands, page_title = await asyncio.to_thread(find_links, body, final_url)
+    cands, page_title = await loop.run_in_executor(extract._extract_pool, find_links, body, final_url)
     if not cands:
         cands = await _probe_common(settings, final_url)
     cands = await _drop_internal(settings, cands)

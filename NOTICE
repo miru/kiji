@@ -1,0 +1,16 @@
+kiji
+Copyright 2026 kiji contributors
+
+This product includes software developed by the kiji contributors.
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-party components:
+kiji depends on third-party Python packages listed in requirements.txt.
+All direct and transitive runtime dependencies are distributed under
+permissive licenses (Apache-2.0, MIT, BSD-2-Clause, BSD-3-Clause,
+MIT-CMU, PSF-2.0, CNRI-Python), except for certifi (Mozilla Public
+License 2.0, file-level weak copyleft). If you redistribute kiji
+bundled with its Python dependencies (for example, as a container image
+or standalone archive), preserve the applicable third-party license
+notices and comply with the MPL-2.0 source availability notice for
+certifi (https://github.com/certifi/python-certifi).

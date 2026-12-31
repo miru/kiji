@@ -12,6 +12,7 @@ import copy
 import html as htmllib
 import json
 import logging
+import re
 
 import httpx
 from lxml import html as lxml_html
@@ -36,6 +37,8 @@ LLM_PROVIDERS = {"claude", "openai", "gemini", "openai_compat"}
 _DEEPL_MAX_BYTES = 100_000
 _GOOGLE_MAX_BYTES = 80_000
 _GOOGLE_MAX_SEGMENTS = 128
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+_GEMINI_MODEL_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 class TranslateError(Exception):
@@ -69,7 +72,18 @@ def available(settings: Settings) -> list[str]:
 def http_client() -> httpx.Client:
     """テストで差し替えられるように関数にしておく。接続先は各サービスの決まった API だけ。"""
     netguard.install_log_redaction()  # httpx のログに URL の中の秘密の値を出さない
-    return httpx.Client(timeout=httpx.Timeout(300.0, connect=15.0))
+    return httpx.Client(timeout=httpx.Timeout(300.0, connect=15.0), follow_redirects=False)
+
+
+def _scrub_error_text(text: str, headers: dict | None) -> str:
+    """エラー応答本文をログに書く前に API キー等の秘密を伏せる。"""
+    out = netguard.redact(text[:300])
+    for v in (headers or {}).values():
+        secret = str(v).strip()
+        for token in (secret, secret.split()[-1] if secret else ""):
+            if len(token) >= 8 and token in out:
+                out = out.replace(token, "***")
+    return out
 
 
 def _post(service: str, url: str, *, headers: dict | None = None, body: dict | None = None,
@@ -77,22 +91,32 @@ def _post(service: str, url: str, *, headers: dict | None = None, body: dict | N
     what = LABELS[service]
     try:
         with http_client() as c:
-            r = c.post(url, headers=headers, json=body, params=params)
+            with c.stream("POST", url, headers=headers, json=body, params=params) as r:
+                status = r.status_code
+                buf = bytearray()
+                for chunk in r.iter_bytes():
+                    buf += chunk
+                    if len(buf) > MAX_RESPONSE_BYTES:
+                        raise TranslateError(f"{what} の応答が大きすぎます。")
+    except TranslateError:
+        raise
     except httpx.HTTPError as e:
         log.warning("%s request failed: %s", what, type(e).__name__)
         raise TranslateError(f"{what} に接続できませんでした。") from None
-    if r.status_code >= 400:
-        # キーが原因のときの本文は、送ったキー(の一部)を含むことがあるので、ログに出さない
-        bad_key = usage.key_error(service, r.status_code, r.text[:2000])
-        log.warning("%s HTTP %s: %s", what, r.status_code, "(API キーのエラー)" if bad_key else r.text[:300])
+    if status >= 400:
+        # キーが原因のときの本文は、送ったキー(の一部)を含むことがあるので、ログに出さない。
+        # それ以外のエラーでも API キーや URL 内の秘密を伏せてからログに出す。
+        err_text = buf.decode("utf-8", "replace")
+        bad_key = usage.key_error(service, status, err_text[:2000])
+        log.warning("%s HTTP %s: %s", what, status, "(API キーのエラー)" if bad_key else _scrub_error_text(err_text, headers))
         hint = ""
-        if bad_key and r.status_code in (400, 401, 403):
+        if bad_key and status in (400, 401, 403):
             hint = "(API キーを確認してください)"
-        elif r.status_code == 456 or r.status_code == 429:
+        elif status == 456 or status == 429:
             hint = "(利用上限に達したか、混み合っています)"
-        raise TranslateError(f"{what} がエラーを返しました(HTTP {r.status_code}){hint}。")
+        raise TranslateError(f"{what} がエラーを返しました(HTTP {status}){hint}。")
     try:
-        return r.json()
+        return json.loads(buf)
     except ValueError:
         raise TranslateError(f"{what} の応答を読み取れませんでした。") from None
 
@@ -198,9 +222,12 @@ def _strip_additional_properties(schema):
 
 def _gemini(settings: Settings, system: str, user_text: str, schema: dict) -> dict | None:
     """Gemini API の generateContent(構造化出力)。"""
+    model = (settings.gemini_model or "").strip()
+    if not _GEMINI_MODEL_RE.fullmatch(model):
+        raise TranslateError("Gemini のモデル名が不正です。")
     data = _post(
         "gemini",
-        f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         headers={"x-goog-api-key": settings.gemini_api_key},
         body={
             "systemInstruction": {"parts": [{"text": system}]},

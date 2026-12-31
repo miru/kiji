@@ -3,6 +3,49 @@
 kiji の開発の記録です。新しい版を上に書きます。日付は日本時間で、develop に入った日です(0.1.39 までは main に入った日)。
 版番号は `newsreader/__init__.py` の `__version__` です。0.1.4 より前は、リポジトリを作る前の作業なので記録がありません。
 
+## 0.1.45 — 2027-01-01
+
+0.1.44 の監査修正を検証し、修正で壊れていた動作を、守りを残したまま直した。
+
+- 記事を開いても既読にならず、トップページの Web 検索も始まらなかったのを直した。オフライン用の Service Worker を通った画面の移動は `Sec-Fetch-Dest: empty` で届くのに、`document` だけを認めていた。判定を `app.is_page_visit()` にまとめた。別のサイトからの移動、画像の埋め込み、`fetch()` では、これまでどおり既読にしない。
+- 設定の「AI による更新」が必ず失敗し、`/api/rescore` が 500 になっていたのを直した(存在しない定数を参照していた)。
+- `<!ENTITY` という文字を含むフィードをすべて断っていたのを、危険な宣言(外部実体、パラメーター実体、ほかの実体の参照、展開すると 10MB を超えるもの)だけを断るようにした(`fetcher.unsafe_xml_entity()`)。文字を定義するだけの宣言や、記事の本文に書かれたものは読める。
+- ほかのフィードの遅い解析で順番が来なかったフィードを、エラーにせず次の周回でやり直すようにした。
+- AI での本文の翻訳で、URL にカンマを含む画像(`<source srcset>`)が壊れていたのを直した(`adfilter.parse_srcset()` を共用)。
+- 公開の受け口の `/mcp` と `/oauth/token` で、同じ送信元から誤ったトークンが続くと正しいトークンまで断っていたのを、誤ったものだけを 429 で断るようにした。
+- 2 段階認証を使う人のパスワード変更で、新しいパスワードの入力の誤りだけでコード(リカバリーコードを含む)が使用済みになっていたのを直した。
+- 試験: `tests/test_security_audit_followup.py` を追加。0.1.44 で変えた `test_discover_fixes.py` の入力(実体宣言のあるフィード)を元に戻した。`test_security_audit_fixes.py` の実体宣言の入力は危険なもの(外部実体)に変えた。`kiji` ユーザーのある環境で失敗していた `test_path_safety.py` を直した。
+- 仕様書: 0.1.44 で変わったのに直っていなかった記述(パスワード変更とリカバリーコードの本人確認、TOTP の秘密鍵の暗号化、公開の受け口の回数制限)も直した。
+
+## 0.1.44 — 2027-01-01
+
+セキュリティ監査で見つかった脆弱性(High・Medium・Low)の修正と、ライセンス・規約面の整備を行った。
+
+- 通信・パーサー・HTML:
+  - `netguard.py` で `x-gzip` の正規化と重ね圧縮の拒否、圧縮データの生バイト数上限(sync-flush ループ対策)を追加し、`fetcher.py` から `feedparser.parse()` へは `Content-Type` だけを渡すようにした。
+  - `fetcher.py`・`discover.py` で UTF-8/UTF-16 の `<!ENTITY` 宣言を含む XML を解析前に拒否し、`feedparser.parse()` を専用プール・15 秒上限で実行するようにした。
+  - `adfilter.py` で `img` の遅延読込属性(`data-src` 等)を `make_links_absolute()` より前に昇格させ、`<source srcset>` の検証と `nh3.clean(..., url_relative="deny")` を追加した。`GET /a/{id}` の既読化と `GET /` の自動 Web 検索開始でも `Sec-Fetch-Mode` / `Sec-Fetch-Dest` を確認するようにした。
+  - DNS 解決・フィード解析・ページ監視・本文抽出を専用スレッドプールに分離し、サムネイル取得〜縮小の同時処理数に合算上限を設けた。
+- 認証・OAuth・MCP・バックアップ・デプロイ:
+  - `backup._clear_sessions()` で復元時に `oauth_codes`・`oauth_access`・`oauth_grants`・`mcp_tokens` も全削除するようにした。バックアップ経路の未解決パス・親ディレクトリのシンボリックリンク検証を強化した。
+  - `deploy/kiji-admin`・`deploy/install.sh` の root シェルでの `kiji.env` 読み込みを廃止し、Python 側の安全なパーサー(`config.parse_env_file()`)へ置き換えた。`kiji.service` に `UMask=0077`・`PrivateDevices=true` を追加した。
+  - `oauth.py`・`oauth_web.py`・`mcp_server.py`・`public.py` で `oauth_clients` の厳格照合、未知コード／トークンでの書き込みロック回避、`POST /oauth/token` と公開口 `/mcp` のクライアント IP ごとのレート制限、未許可 IP への `307` リダイレクト抑止(内部 `NEWS_BASE_URL` 非露出)を追加した。
+  - 2FA 有効時のパスワード変更での認証コード必須化、リカバリーコード再発行でのパスワード＋コード必須化、パスワード変更・2FA 有効化・パスキー削除時のセッショントークン再発行、`/login`・`/admin`・`/settings`・`Set-Cookie` 応答への `Cache-Control: no-store` 付与、サブパス HTTPS での `__Secure-` Cookie 付与、パスキーログインへのレート制限を追加した。
+  - TOTP 秘密鍵の暗号化を AES-256-GCM(`enc2:`、`enc1:` 復号互換・自動移行付き)へ移行し、`pagerule.py` の子プロセス間通信を `pickle` から JSON へ置き換えた(`-B`・`RLIMIT_FSIZE=0`・`RLIMIT_CORE=0`・フレーム長上限検証付き)。
+  - 共有・あとで読むのクォータ判定を `BEGIN IMMEDIATE` で原子化し、MCP 設定画面の `Host` ヘッダ検証とスニペットのエスケープ、トレースバック中の秘密伏字化を強化した。
+- AI・Service Worker・外部 API:
+  - AI 採点の `_user_context` を `system` から `user` メッセージへ移動し、興味プロファイル AI 更新へのリンク除去・長さ上限・回数制限、`/api/rescore` の回数・同時実行制限、LLM 本文翻訳結果の URL 許可リスト制限、Web 検索プロンプトからの `<disliked_titles>` 除外を追加した。
+  - `sw.js`・`offline.js` でキャッシュ保存時に CSRF トークンを除去し、共用端末向けの「保存した記事を削除」ボタンを追加した(`?v=33`)。
+  - `translators.py` に `follow_redirects=False`・16 MiB 応答上限・エラーログのキー伏字化・`gemini_model` 検証を追加し、CSP を `media-src 'none'; object-src 'none'` へ強化した。
+- ライセンス・文書:
+  - `NOTICE` を新設し、`deploy/install.sh` で `LICENSE`・`NOTICE` を配置対象へ追加、`newsreader/mcp_stdio.py` に `SPDX-License-Identifier: Apache-2.0` ヘッダを付与し、日英 README・仕様書を更新した。
+- 試験 `tests/test_security_audit_fixes.py` を追加し、仕様変更に伴う既存試験(`test_twofa.py`・`test_auth_hardening.py`・`test_cycle1_robust.py`・`test_pagefeed_audit.py`・`test_discover_fixes.py`)を更新した。版を 0.1.44、静的ファイルを `?v=33` にした。
+
+## 0.1.43 — 2026-12-29
+
+- サブパス(`NEWS_ROOT_PATH`)に置いたとき、画像の無い記事のサムネイル(`/thumb/{id}`)の転送先に接頭辞が 2 つ付き(`/kiji/kiji/static/noimage.svg`)、「NO IMAGE」の絵が 404 になっていたのを直した。画像が無いと分かる最初の 1 回だけ起き、一覧を開き直すと絵が出ていた。ルートに置いたときは起きない。
+- ほかの転送に同じ誤りが無いことを、コードの検索と、試験全体をサブパスで動かして確かめた。
+
 ## 0.1.42 — 2026-12-27
 
 AI・翻訳サービスの API キーを、サーバー全体の設定(`kiji.env`)から、利用者ごとの登録に移した。

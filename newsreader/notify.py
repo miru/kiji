@@ -69,7 +69,7 @@ def validate(service: str, url: str, token: str, allow_private: bool) -> str | N
     except ValueError:
         return "URL の形式が正しくありません。"
     host = (p.hostname or "").lower()
-    if not host or p.username or p.password or p.fragment:
+    if not host or p.username or p.password or "@" in p.netloc or p.fragment:
         return "URL の形式が正しくありません。"
     if token and (service != "ntfy" or len(token) > MAX_TOKEN_LEN or not _TOKEN.match(token)):
         return "アクセストークンの形式が正しくありません(ntfy のときだけ使えます)。"

@@ -27,12 +27,16 @@ import re
 import socket
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
 
 import httpcore
 import httpx
 
 log = logging.getLogger(__name__)
+
+# DNS 解決専用のスレッドプール(asyncio の既定スレッドプールを遅い DNS 応答で枯渇させない)
+_dns_pool = ThreadPoolExecutor(max_workers=16, thread_name_prefix="kiji-dns")
 
 
 class BlockedAddress(httpx.RequestError):
@@ -123,7 +127,8 @@ def request_guard(allow_private: bool):
     async def guard(request: httpx.Request) -> None:
         if allow_private:
             return
-        result = await asyncio.to_thread(check_host, str(request.url))
+        loop = asyncio.get_running_loop()
+        result = await loop.run_in_executor(_dns_pool, check_host, str(request.url))
         if result == "unresolved":
             raise httpx.ConnectError("名前解決できませんでした", request=request)
         if result != "ok":
@@ -269,8 +274,9 @@ class GuardedBackend(httpcore.AsyncNetworkBackend):
     async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
         deadline = None if timeout is None else time.monotonic() + timeout
         try:
-            # 名前解決はスレッドで行う(待ち時間は接続のタイムアウトに含める)
-            addrs = await asyncio.wait_for(asyncio.to_thread(resolve_public, host, port), timeout)
+            # 名前解決は専用スレッドで行う(待ち時間は接続のタイムアウトに含める)
+            loop = asyncio.get_running_loop()
+            addrs = await asyncio.wait_for(loop.run_in_executor(_dns_pool, resolve_public, host, port), timeout)
         except asyncio.TimeoutError:
             raise httpcore.ConnectTimeout("名前解決が時間内に終わりませんでした") from None
         addrs = _interleave(addrs)[:MAX_CONNECT_ADDRESSES]
@@ -490,6 +496,13 @@ class RedactFilter(logging.Filter):
                     record.args = {k: redact(str(a)) if _has_secret(str(a)) else a for k, a in record.args.items()}
             if isinstance(record.msg, str) and _has_secret(record.msg):
                 record.msg = redact(record.msg)
+            if record.exc_text and _has_secret(record.exc_text):
+                record.exc_text = redact(record.exc_text)
+            if record.exc_info:
+                formatted = logging.Formatter().formatException(record.exc_info)
+                if _has_secret(formatted):
+                    record.exc_text = redact(formatted)
+                    record.exc_info = None
         except Exception:  # ログを止めない
             pass
         return True
@@ -585,11 +598,11 @@ class _Inflater:
 def _content_inflater(resp: httpx.Response) -> _Inflater | None:
     """Content-Encoding に応じた展開器。圧縮されていなければ None。
 
-    gzip と deflate だけを展開する(httpx と同じ名前の見分け方)。それ以外の値(br・zstd や、誤って書かれた
+    gzip(x-gzip を含む)と deflate だけを展開する。それ以外の値(br・zstd や、誤って書かれた
     文字コード名など)は展開せずにそのまま読む。圧縮を重ねた応答(gzip, gzip など)は受け付けない。
     """
-    names = [v.strip().lower() for v in resp.headers.get_list("content-encoding", split_commas=True)]
-    names = [n for n in names if n in ("gzip", "deflate")]
+    raw_names = [v.strip().lower() for v in resp.headers.get_list("content-encoding", split_commas=True)]
+    names = ["gzip" if n == "x-gzip" else n for n in raw_names if n in ("gzip", "x-gzip", "deflate")]
     if not names:
         return None
     if len(names) > 1:
@@ -602,6 +615,7 @@ async def read_limited(resp: httpx.Response, limit: int, truncate: bool = False)
 
     truncate=False なら、超えたときに TooLarge を送出する。True なら limit で切り詰める。
     圧縮された応答は自分で展開し、limit を超える分は展開しない(メモリに置くのは limit 程度まで)。
+    圧縮データ自体にも上限を設け、空ブロックを無限に送り続ける攻撃(sync-flush ループ)を防ぐ。
     """
     buf = bytearray()
 
@@ -620,12 +634,17 @@ async def read_limited(resp: httpx.Response, limit: int, truncate: bool = False)
         return bytes(buf)
 
     inflater = _content_inflater(resp)
+    raw_read = 0
+    raw_limit = max(limit * 4, 2 * 1024 * 1024)
     async for chunk in resp.aiter_raw():
         if inflater is None:
             buf += chunk
             if len(buf) > limit:
                 return over()
             continue
+        raw_read += len(chunk)
+        if raw_read > raw_limit:
+            return over()
         data = chunk
         while data:
             out, rest = inflater.feed(data, limit + 1 - len(buf))

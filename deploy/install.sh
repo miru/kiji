@@ -50,7 +50,8 @@ install -d -m 0750 -o root -g kiji "$ETC"
 # --- コードの配置(入れ替え) ------------------------------------------------------
 rm -rf "$PREFIX/app.new"
 mkdir -p "$PREFIX/app.new"
-cp -r "$SRC/newsreader" "$SRC/deploy" "$SRC/docs" "$SRC/requirements.txt" "$SRC"/README*.md "$SRC/changelog.md" "$PREFIX/app.new/"
+cp -r "$SRC/newsreader" "$SRC/deploy" "$SRC/docs" "$SRC/requirements.txt" "$SRC"/README*.md "$SRC/changelog.md" "$SRC/LICENSE" "$PREFIX/app.new/"
+[ -f "$SRC/NOTICE" ] && cp "$SRC/NOTICE" "$PREFIX/app.new/"
 find "$PREFIX/app.new" -name __pycache__ -prune -exec rm -rf {} +
 # 設置する版の記録(管理画面と kiji-admin version が、コミットと設置日時を表示するのに使う)。
 # git の作業フォルダから設置したときだけコミットを記録する。root で他人の作業フォルダを読むので safe.directory を
@@ -103,10 +104,33 @@ if [ ! -f "$ETC/kiji.env" ]; then
 fi
 install -m 0755 "$PREFIX/app/deploy/kiji-admin" /usr/local/bin/kiji-admin
 
+# kiji.env をシェル実行なしで安全に読む(systemd EnvironmentFile 形式)
+kiji_env_get() {
+  "$PY" -c '
+import pathlib, sys
+env_path, key, default = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+val = default
+if env_path.is_file():
+    for raw in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")) or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() != key:
+            continue
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("\"", "\x27"):
+            q, v = v[0], v[1:-1]
+            if q == "\"":
+                v = v.replace("\\\"", "\"").replace("\\\\", "\\")
+        val = v
+print(val)
+' "$ETC/kiji.env" "$1" "$2"
+}
+
 # --- 待ち受けアドレス(kiji.env の NEWS_HOST / NEWS_PORT) ------------------------------
-LISTEN="$( set -a; . "$ETC/kiji.env" >/dev/null 2>&1; echo "${NEWS_HOST:-127.0.0.1} ${NEWS_PORT:-8000}" )"
-HOST="${LISTEN% *}"
-PORT="${LISTEN##* }"
+HOST="$(kiji_env_get NEWS_HOST 127.0.0.1)"
+PORT="$(kiji_env_get NEWS_PORT 8000)"
 # 確認やプロキシの転送先に使うアドレス(全アドレスで待ち受けるときは自分自身に向ける)
 case "$HOST" in
   0.0.0.0|"") LOCAL=127.0.0.1 ;;
@@ -119,13 +143,13 @@ LOCAL_URL="http://$LOCAL:$PORT"
 if [ "$LOCAL" = 127.0.0.1 ]; then TS_TARGET="$PORT"; else TS_TARGET="$LOCAL_URL"; fi
 # --- oauth --- 画面を出す Tailscale Serve のポート(kiji.env の NEWS_TS_SERVE_PORT。既定 443)。
 # Tailscale Funnel で 443 番を公開に使うときだけ、8443 などに変える
-SERVE_PORT="$( set -a; . "$ETC/kiji.env" >/dev/null 2>&1; echo "${NEWS_TS_SERVE_PORT:-443}" )"
-PUBLIC_PORT="$( set -a; . "$ETC/kiji.env" >/dev/null 2>&1; echo "${NEWS_PUBLIC_PORT:-}" )"
+SERVE_PORT="$(kiji_env_get NEWS_TS_SERVE_PORT 443)"
+PUBLIC_PORT="$(kiji_env_get NEWS_PUBLIC_PORT "")"
 if [ "$PUBLIC_PORT" = 0 ]; then PUBLIC_PORT=""; fi
 
 # --- バックアップの置き場所(kiji.env の NEWS_BACKUP_DIR。既定 /var/lib/kiji/backups) -----------
-DATA_DIR_ENV="$( set -a; . "$ETC/kiji.env" >/dev/null 2>&1; echo "${NEWS_DATA_DIR:-$DATA}" )"
-BACKUP_DIR="$( set -a; . "$ETC/kiji.env" >/dev/null 2>&1; echo "${NEWS_BACKUP_DIR:-}" )"
+DATA_DIR_ENV="$(kiji_env_get NEWS_DATA_DIR "$DATA")"
+BACKUP_DIR="$(kiji_env_get NEWS_BACKUP_DIR "")"
 case "$BACKUP_DIR" in
   "") BACKUP_DIR="$DATA_DIR_ENV/backups" ;;
   /*) ;;
@@ -139,11 +163,26 @@ if [ ! -e "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ]; then
   # 既定の置き場所は kiji ユーザーが書き込める /var/lib/kiji の中なので、root で「install -d -o kiji」を使うと、
   # 確かめてから作るまでのあいだに置かれたシンボリックリンクをたどって、リンク先(/etc など)を kiji の所有に
   # 変えてしまう。リンクをたどらない mkdir で作り、所有者は chown -h(リンクそのものだけを変える)で変える。
-  mkdir -p -- "$(dirname -- "$BACKUP_DIR")"
-  if mkdir -m 0700 -- "$BACKUP_DIR" && chown -h kiji:kiji -- "$BACKUP_DIR"; then
-    :
+  # さらに、途中の親ディレクトリに root 以外が所有するシンボリックリンクがあれば作成を中止する。
+  if "$PY" -c '
+import os, pathlib, stat, sys
+p = pathlib.Path(os.path.abspath(sys.argv[1])).parent
+for anc in reversed((p, *p.parents)):
+    try:
+        st = os.lstat(anc)
+    except FileNotFoundError:
+        continue
+    if stat.S_ISLNK(st.st_mode) and st.st_uid != 0:
+        sys.exit(1)
+' "$BACKUP_DIR"; then
+    mkdir -p -- "$(dirname -- "$BACKUP_DIR")"
+    if mkdir -m 0700 -- "$BACKUP_DIR" && chown -h kiji:kiji -- "$BACKUP_DIR"; then
+      :
+    else
+      echo "警告: バックアップの置き場所 $BACKUP_DIR を作れませんでした。" >&2
+    fi
   else
-    echo "警告: バックアップの置き場所 $BACKUP_DIR を作れませんでした。" >&2
+    echo "警告: バックアップの置き場所 $BACKUP_DIR の経路上に root 以外が所有するシンボリックリンクがあるため作成しません。" >&2
   fi
 elif [ -L "$BACKUP_DIR" ] && [ ! -e "$BACKUP_DIR" ]; then
   echo "警告: バックアップの置き場所 $BACKUP_DIR はリンク先の無いシンボリックリンクです。中身を確かめてください(root では作りません)。" >&2

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import nh3
 from lxml import etree, html as lxml_html
@@ -124,6 +124,66 @@ def _is_tracking_img(el) -> bool:
     return _host_matches(src, TRACKING_HOSTS) or _host_matches(src, AD_HOSTS)
 
 
+_SRCSET_DESC_RE = re.compile(r"^(?:\d+w|\d+(?:\.\d+)?x)$", re.I)
+
+
+def parse_srcset(raw: str | None) -> list[tuple[str, str]]:
+    """srcset を (URL, 幅や倍率の記述) の一覧に分ける。URL の中のカンマ(w_300,h_200 など)では区切らない。"""
+    raw = raw or ""
+    out: list[tuple[str, str]] = []
+    i, n = 0, len(raw)
+    while i < n:
+        while i < n and (raw[i].isspace() or raw[i] == ","):
+            i += 1
+        if i >= n:
+            break
+        start = i
+        while i < n and not raw[i].isspace():
+            i += 1
+        url = raw[start:i]
+        desc = ""
+        if url.endswith(","):
+            url = url.rstrip(",")
+        else:
+            dstart = i
+            parens = 0
+            while i < n:
+                ch = raw[i]
+                if ch == "(":
+                    parens += 1
+                elif ch == ")" and parens > 0:
+                    parens -= 1
+                elif ch == "," and parens == 0:
+                    break
+                i += 1
+            desc = " ".join(raw[dstart:i].split())
+            if i < n and raw[i] == ",":
+                i += 1
+        if url:
+            out.append((url, desc))
+    return out
+
+
+def _clean_srcset(raw: str, base_url: str | None) -> str:
+    """<source srcset> を検証し、安全な http(s) 絶対 URL の候補だけを残す。"""
+    out: list[str] = []
+    for url, desc in parse_srcset(raw):
+        resolved = urljoin(base_url, url) if base_url else url
+        try:
+            p = urlparse(resolved)
+        except ValueError:
+            continue
+        if p.scheme not in ("http", "https") or not p.hostname:
+            continue
+        if _host_matches(resolved, AD_HOSTS) or _host_matches(resolved, TRACKING_HOSTS):
+            continue
+        if desc and _SRCSET_DESC_RE.match(desc):
+            out.append(f"{resolved} {desc}")
+        else:
+            out.append(resolved)
+    return ", ".join(out)
+
+
 def clean_html(raw: str, base_url: str | None = None) -> str:
     """記事 HTML から広告・トラッキング・危険な要素を取り除く。"""
     if not raw or not raw.strip():
@@ -131,6 +191,17 @@ def clean_html(raw: str, base_url: str | None = None) -> str:
     doc = _fragment(raw)
     if doc is None:
         return ""
+
+    # 遅延読み込みの実 URL は make_links_absolute より前に src へ昇格し、相対パスが同一オリジンに
+    # 向かないようにする
+    for img in doc.iter("img"):
+        cur = (img.get("src") or "").strip()
+        if not cur.startswith(("http://", "https://")):
+            for attr in ("data-src", "data-original", "data-lazy-src"):
+                val = (img.get(attr) or "").strip()
+                if val:
+                    img.set("src", val)
+                    break
 
     if base_url:
         try:
@@ -150,13 +221,15 @@ def clean_html(raw: str, base_url: str | None = None) -> str:
             el.drop_tree()
             continue
         if tag == "img":
-            # 遅延読み込みの実 URL を拾う
-            for attr in ("data-src", "data-original", "data-lazy-src"):
-                if el.get(attr) and not (el.get("src") or "").startswith("http"):
-                    el.set("src", el.get(attr))
             if _is_tracking_img(el):
                 el.drop_tree()
                 continue
+        if tag == "source":
+            cleaned_srcset = _clean_srcset(el.get("srcset") or "", base_url)
+            if not cleaned_srcset:
+                el.drop_tree()
+                continue
+            el.set("srcset", cleaned_srcset)
         if tag == "a":
             href = el.get("href") or ""
             if _host_matches(href, AD_HOSTS) or _host_matches(href, TRACKING_HOSTS):
@@ -176,6 +249,7 @@ def clean_html(raw: str, base_url: str | None = None) -> str:
         tags=ALLOWED_TAGS,
         attributes=ALLOWED_ATTRS,
         url_schemes={"http", "https"},
+        url_relative="deny",
         link_rel="noopener noreferrer nofollow",
         set_tag_attribute_values={
             "a": {"target": "_blank"},
