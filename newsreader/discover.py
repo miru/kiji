@@ -143,9 +143,9 @@ def _parse_feed(body: bytes):
     """feedparser で本文を解析する。
 
     bytes をそのまま渡すと、feedparser は中身をファイル名とみなしてローカルのファイルを開こうとするので、
-    必ずストリームにして渡す。<!ENTITY 宣言を含む XML は解析しない。
+    必ずストリームにして渡す。危険な実体(ENTITY)宣言を含む XML は解析しない。
     """
-    if fetcher.has_xml_entity(body):
+    if fetcher.unsafe_xml_entity(body):
         return feedparser.FeedParserDict(bozo=True, entries=[], feed={})
     return feedparser.parse(io.BytesIO(body))
 

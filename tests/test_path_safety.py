@@ -3,6 +3,7 @@ import dataclasses
 import os
 import shutil
 import subprocess
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -260,7 +261,7 @@ def test_install_sh_backup_dir_creation_does_not_follow_links(tmp_path, case):
     script = tmp_path / "block.sh"
     script.write_text(_backup_dir_block())
     r = subprocess.run(["bash", "-c", 'set -euo pipefail; BACKUP_DIR="$1"; . "$2"', "x", str(b), str(script)],
-                       capture_output=True, text=True, timeout=30)
+                       capture_output=True, text=True, timeout=30, env={**os.environ, "PY": sys.executable})
     assert r.returncode == 0, r.stderr
     st = victim.stat()
     assert (st.st_uid, st.st_mode & 0o7777) == (0, 0o755)

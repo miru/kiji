@@ -40,17 +40,81 @@ PURGED_KEEP_DAYS = 30
 # フィード解析専用のスレッドプール(遅い XML 解析で既定プールを枯渇させない)
 _parse_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kiji-parse")
 
-# XML の ENTITY 宣言(Billion Laughs / XXE 対策。UTF-8 / ASCII と UTF-16LE / BE に対応)
-_ENTITY_UTF8_RE = re.compile(rb"<!\s*ENTITY\b", re.I)
-_ENTITY_UTF16LE_RE = re.compile(rb"<\x00!\x00(?:\s\x00)*[Ee]\x00[Nn]\x00[Tt]\x00[Ii]\x00[Tt]\x00[Yy]\x00")
-_ENTITY_UTF16BE_RE = re.compile(rb"\x00<\x00!(?:\x00\s)*\x00[Ee]\x00[Nn]\x00[Tt]\x00[Ii]\x00[Tt]\x00[Yy]")
+# XML の最初の要素より前(DOCTYPE の内部サブセットを含む)で、意味を持つ区切り
+_PROLOG_TOKEN = re.compile(rb"<!--|<\?|<!ENTITY|<[^!?\s]|[\"']", re.I)
+_DECL_TOKEN = re.compile(rb"[\"'>]")
+# 中身がただの文字か文字参照の宣言だけを、安全なものとして読み取る(SYSTEM・PUBLIC・パラメーター実体は合わない)
+_LITERAL_ENTITY = re.compile(rb"\s+([^\s%\"'&;<>]+)\s+(?:\"([^\"]*)\"|'([^']*)')\s*")
+_CHAR_REF = re.compile(rb"&#(?:[0-9]+|x[0-9a-f]+);", re.I)
+_AMP_REF = re.compile(rb"&#(?:0*38|x0*26);", re.I)
+_ENTITY_REF = re.compile(rb"&([^\s&;#]{1,64});")
+MAX_ENTITIES = 1000  # HTML の文字実体(約 250)を宣言しているフィードは読めるようにする
 
 
-def has_xml_entity(data: bytes) -> bool:
-    """XML の <!ENTITY 宣言を含むか(UTF-8/ASCII および UTF-16LE/BE を検査)。"""
-    if not data:
+def _entity_declarations(data: bytes):
+    """最初の要素より前にある <!ENTITY ...> の中身を順に返す。コメント・処理命令・引用符の中は宣言とみなさない。
+
+    閉じていないコメントや宣言があれば、そこで終える(整形式の XML ではないので、実体は展開されない)。
+    """
+    pos = 0
+    while m := _PROLOG_TOKEN.search(data, pos):
+        tok = m.group()
+        if tok == b"<!--" or tok == b"<?":
+            close = b"-->" if tok == b"<!--" else b"?>"
+            end = data.find(close, m.end())
+            if end < 0:
+                return
+            pos = end + len(close)
+        elif tok in (b'"', b"'"):
+            end = data.find(tok, m.end())
+            if end < 0:
+                return
+            pos = end + 1
+        elif tok[:2] == b"<!":
+            pos = m.end()
+            while True:
+                q = _DECL_TOKEN.search(data, pos)
+                if q is None:
+                    return
+                if q.group() == b">":
+                    break
+                end = data.find(q.group(), q.end())
+                if end < 0:
+                    return
+                pos = end + 1
+            yield data[m.end():q.start()]
+            pos = q.end()
+        else:
+            return  # 最初の要素
+
+
+def unsafe_xml_entity(data: bytes) -> bool:
+    """展開すると危険な XML の実体(ENTITY)宣言を含むか。
+
+    外部実体・パラメーター実体、ほかの実体を参照する宣言(Billion Laughs)と、参照をすべて展開すると
+    MAX_FEED_BYTES を超えるものが対象。&nbsp; などの文字を定義するだけの宣言や、記事の本文(CDATA など)に
+    書かれた「<!ENTITY」という文字は対象にしない。10MB の本文では時間がかかりうるので、スレッドで呼ぶ。
+    """
+    if b"\0" in data[:64]:
+        data = data.replace(b"\0", b"")  # UTF-16・UTF-32。調べる文字は ASCII なので、これで同じ並びになる
+    sizes: dict[bytes, int] = {}
+    for n, decl in enumerate(_entity_declarations(data)):
+        m = _LITERAL_ENTITY.fullmatch(decl)
+        if m is None or n >= MAX_ENTITIES:
+            return True
+        name, value = m.group(1), m.group(2) if m.group(2) is not None else m.group(3)
+        # 「&」を文字参照で書くと、展開したあとで実体の参照になる(amp・lt の宣言では XML の仕様どおりの書き方)
+        if b"&" in _CHAR_REF.sub(b"", value) or (_AMP_REF.search(value) and name not in (b"amp", b"lt")):
+            return True
+        sizes.setdefault(name, len(value))
+    if not sizes:
         return False
-    return bool(_ENTITY_UTF8_RE.search(data) or _ENTITY_UTF16LE_RE.search(data) or _ENTITY_UTF16BE_RE.search(data))
+    total = 0
+    for m in _ENTITY_REF.finditer(data):
+        total += sizes.get(m.group(1), 0)
+        if total > MAX_FEED_BYTES:
+            return True
+    return False
 
 
 @dataclass
@@ -369,24 +433,30 @@ async def fetch_feed(client: httpx.AsyncClient, db: Database, feed, settings: Se
         _mark_error(db, feed, msg, settings.fetch_interval_min)
         return FetchResult(feed["id"], False, message=msg)
 
-    if has_xml_entity(content):
-        msg = "フィードとして解析できません: 不正な XML エンティティ定義を含んでいます"
-        _mark_error(db, feed, msg, settings.fetch_interval_min)
-        return FetchResult(feed["id"], False, message=msg)
-
     # feedparser.parse は bytes や文字列を「ファイル名」としても開こうとする(本文がパスだけのフィードで
     # サーバ上のファイルを読んでしまう)ので、必ずファイルのようなオブジェクトとして渡す。
     # response_headers には Content-Type だけを渡す(content-encoding や content-location による二重展開・
     # ベース URL 書き換えを防ぐ)
     resp_headers = {"content-type": ct} if (ct := resp.headers.get("content-type")) else {}
-    loop = asyncio.get_running_loop()
+
+    def parse():
+        if unsafe_xml_entity(content):
+            return None
+        return feedparser.parse(io.BytesIO(content), response_headers=resp_headers)
+
+    job = _parse_pool.submit(parse)
     try:
-        parsed = await asyncio.wait_for(
-            loop.run_in_executor(_parse_pool, lambda: feedparser.parse(io.BytesIO(content), response_headers=resp_headers)),
-            PARSE_TIMEOUT,
-        )
+        parsed = await asyncio.wait_for(asyncio.wrap_future(job), PARSE_TIMEOUT)
     except asyncio.TimeoutError:
+        if job.cancelled():
+            # ほかのフィードの解析で混んでいて、始まらなかった: このフィードのせいではないので、エラーにも取得間隔の
+            # 延長にもせず、状態を変えないまま次の周回でやり直す(ページの監視の busy と同じ)
+            return FetchResult(feed["id"], False, message="フィードの解析が混み合っています(次の取得でやり直します)")
         msg = f"取得エラー: フィードの解析に時間がかかりすぎました({int(PARSE_TIMEOUT)} 秒)"
+        _mark_error(db, feed, msg, settings.fetch_interval_min)
+        return FetchResult(feed["id"], False, message=msg)
+    if parsed is None:
+        msg = "フィードとして解析できません: 不正な XML エンティティ定義を含んでいます"
         _mark_error(db, feed, msg, settings.fetch_interval_min)
         return FetchResult(feed["id"], False, message=msg)
     if parsed.bozo and not parsed.entries:

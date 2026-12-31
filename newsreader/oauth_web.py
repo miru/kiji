@@ -193,12 +193,9 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, render, fl
         if not oauth.enabled(settings):
             return token_error(oauth.OAuthError("invalid_request", "OAuth is not enabled on this server.", 404))
         client = public.client_ip(request)
-        if client is not None and not token_throttle.begin(client):
-            wait = token_throttle.retry_after(client)
-            return JSONResponse(
-                {"error": "temporarily_unavailable", "error_description": "Too many failed token requests. Try again later."},
-                status_code=429, headers={**NO_STORE, "Retry-After": str(wait)},
-            )
+        # 送信元(AI のサービスなど)は多くの人が共有する。ほかの人の失敗で正しい要求まで断らないよう、上限に達した後も
+        # 要求は確かめ、失敗のときだけ 429 にする(下の except)。形の誤った要求は、確かめる前にそのまま断る
+        blocked = client is not None and not token_throttle.begin(client)
         ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if ctype != "application/x-www-form-urlencoded":
             return token_error(oauth.OAuthError("invalid_request",
@@ -235,8 +232,15 @@ def register(app: FastAPI, *, db, settings, current_user, check_csrf, render, fl
             else:
                 raise oauth.OAuthError("unsupported_grant_type", "Use authorization_code or refresh_token.")
         except oauth.OAuthError as e:
+            if blocked:
+                wait = max(1, token_throttle.retry_after(client))
+                return JSONResponse(
+                    {"error": "temporarily_unavailable",
+                     "error_description": "Too many failed token requests. Try again later."},
+                    status_code=429, headers={**NO_STORE, "Retry-After": str(wait)},
+                )
             return token_error(e)
-        if client is not None:
+        if client is not None and not blocked:
             token_throttle.succeeded(client)
         return JSONResponse(result, headers=NO_STORE)
 

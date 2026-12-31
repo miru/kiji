@@ -710,16 +710,25 @@ def register(app: FastAPI, *, db, settings, article_query, external_query, picks
         token = token.strip()
         if scheme.lower() != "bearer" or not token:
             return plain_error(401, "Authorization: Bearer <token> is required.", challenge())
-        if throttle and not bad_tokens.begin(host):
-            wait = bad_tokens.retry_after(host)
-            return plain_error(429, "Too many invalid tokens. Try again later.", {"Retry-After": str(wait)})
+        blocked = throttle and not bad_tokens.begin(host)
+
+        def too_many():
+            return plain_error(429, "Too many invalid tokens. Try again later.",
+                               {"Retry-After": str(max(1, bad_tokens.retry_after(host)))})
+
+        # 公開の受け口では、AI のサービスのように多くの人が同じ送信元を共有する。誰かの誤ったトークンで正しい
+        # トークンまで断らないよう、上限に達した後もトークンは確かめ、誤りのときだけ 429 にする
+        if blocked and not public.is_public(request):
+            return too_many()
         if oauth.looks_like_access_token(token):
             found = await asyncio.to_thread(oauth.verify_access, db, token, settings) if use_oauth else None
         else:
             found = await asyncio.to_thread(mcptoken.verify, db, token)
+        if found is None and blocked:
+            return too_many()
         if found is None:
             return plain_error(401, "The token is invalid, expired or revoked.", challenge("invalid_token"))
-        if throttle:
+        if throttle and not blocked:
             bad_tokens.succeeded(host)
         token_row, user = found
         if not limiter.allow(token_row["id"]):

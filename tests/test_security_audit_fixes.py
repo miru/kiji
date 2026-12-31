@@ -353,13 +353,13 @@ def test_m8_websearch_omits_disliked_and_validates_urls(db, settings):
 # --- M9: Reject XML <!ENTITY in feeds and discover -----------------------------
 
 def test_m9_xml_entity_rejected():
-    utf8_xxe = b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY x "1">]><rss/>'
-    utf16le_xxe = '<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY x "1">]><rss/>'.encode("utf-16-le")
-    utf16be_xxe = '<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY x "1">]><rss/>'.encode("utf-16-be")
-    assert fetcher.has_xml_entity(utf8_xxe)
-    assert fetcher.has_xml_entity(utf16le_xxe)
-    assert fetcher.has_xml_entity(utf16be_xxe)
-    assert not fetcher.has_xml_entity(b"<rss><channel><title>ok</title></channel></rss>")
+    utf8_xxe = b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY x SYSTEM "file:///x">]><rss/>'
+    utf16le_xxe = '<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY x SYSTEM "file:///x">]><rss/>'.encode("utf-16-le")
+    utf16be_xxe = '<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY x SYSTEM "file:///x">]><rss/>'.encode("utf-16-be")
+    assert fetcher.unsafe_xml_entity(utf8_xxe)
+    assert fetcher.unsafe_xml_entity(utf16le_xxe)
+    assert fetcher.unsafe_xml_entity(utf16be_xxe)
+    assert not fetcher.unsafe_xml_entity(b"<rss><channel><title>ok</title></channel></rss>")
     assert not discover.sniff_feed(utf8_xxe)
 
 
